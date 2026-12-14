@@ -58,3 +58,31 @@ Fonctionnalité: Noyau Open-Core PaySwitch et contrats des connecteurs PSP V1
     Quand le marchand soumet à nouveau la même "Idempotency-Key" avec un montant différent
     Alors l'API rejette la requête avec le code HTTP 409 Conflict
     Et une transaction déjà dans un état terminal "SUCCEEDED" ignore toute transition ultérieure vers "FAILED"
+
+  Scénario: Listing paginé et filtré des paiements administrateur
+    Étant donné un marchand authentifié possédant plusieurs paiements de statuts, prestataires, pays, devises et modes distincts
+    Quand le marchand appelle "GET /v1/admin/payments" avec les filtres "status", "provider", "country", "currency", "mode" et la pagination "limit" et "offset"
+    Alors l'API répond avec le code HTTP 200 et l'enveloppe "{items, total, limit, offset}"
+    Et les paiements retournés sont triés par "created_at" décroissant et respectent tous les filtres demandés
+    Et le paramètre "limit" hors de l'intervalle 1 à 100 ou un "offset" négatif est rejeté avec HTTP 422
+
+  Scénario: Listing paginé et filtré des livraisons webhooks administrateur sans fuite de secrets
+    Étant donné un marchand authentifié possédant plusieurs livraisons webhooks de statuts, types d'événements et paiements distincts
+    Quand le marchand appelle "GET /v1/admin/webhooks" avec les filtres "status", "event_type", "payment_id" et la pagination "limit" et "offset"
+    Alors l'API répond avec le code HTTP 200 et l'enveloppe "{items, total, limit, offset}"
+    Et les livraisons retournées sont triées par "created_at" décroissant et correspondent exactement aux filtres demandés
+    Et la réponse n'expose jamais de secret webhook ni de clé API ou prestataire en clair
+
+  Scénario: Isolation stricte multi-tenant S-01 contre les attaques IDOR cross-tenant
+    Étant donné un Tenant A possédant un paiement "SUCCEEDED" et une livraison webhook "DEAD_LETTER" ainsi qu'un Tenant B authentifié distinct
+    Quand le Tenant B tente "GET /v1/payments/{id_A}", "POST /v1/payments/{id_A}/refund" et "POST /v1/admin/webhooks/{delivery_A}/replay"
+    Alors l'API rejette chaque tentative avec le code HTTP 404 sans modifier les ressources du Tenant A
+    Et lorsque le Tenant B appelle "GET /v1/admin/payments" et "GET /v1/admin/webhooks"
+    Alors aucune donnée appartenant au Tenant A n'apparaît dans les listes retournées
+
+  Scénario: Résistance S-02 à 10 requêtes concurrentes avec la même Idempotency-Key
+    Étant donné un marchand authentifié disposant d'un prestataire actif
+    Quand 10 requêtes simultanées "POST /v1/payments" sont envoyées avec la même "Idempotency-Key" et les mêmes paramètres
+    Alors toutes les requêtes aboutissent sans erreur HTTP 500 et retournent le même identifiant de paiement
+    Et exactement 1 seule ligne est persistée en table "payments" pour cette clé d'idempotence
+    Et un appel ultérieur avec la même "Idempotency-Key" et un montant différent est rejeté avec HTTP 409 Conflict
