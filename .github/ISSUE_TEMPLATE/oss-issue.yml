@@ -1,0 +1,32 @@
+name: Issue PaySwitch (OSS)
+description: Signaler un bug, proposer un connecteur PSP ou une amélioration Open Source.
+title: "[OSS] "
+labels: ["triage"]
+body:
+  - type: dropdown
+    id: category
+    attributes:
+      label: Catégorie
+      options:
+        - Connecteur PSP (manifest.yaml + adapter.py)
+        - Backend Core (FastAPI / PostgreSQL / Résilience)
+        - Frontend Dashboard OSS (Vite + React + TS)
+        - Serveur MCP OSS (YAML / Catalogue)
+        - Bug / Sécurité (non critique)
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description & Contexte
+      placeholder: Décrivez clairement le besoin, le comportement attendu ou les étapes de reproduction.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Critères d'acceptation (BDD / TDD)
+      placeholder: "Given ...\nWhen ...\nThen ..."
+    validations:
+      required: false

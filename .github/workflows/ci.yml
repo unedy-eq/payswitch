@@ -1,0 +1,66 @@
+name: PaySwitch CI
+
+on:
+  pull_request:
+    branches: [develop, staging-qa, main]
+  push:
+    branches: [develop, staging-qa, main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-check:
+    name: Backend Quality, Typing & Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: Ruff lint
+        run: uv run ruff check app tests
+      - name: Mypy strict check
+        run: uv run mypy app
+      - name: Pytest suite
+        run: uv run pytest -v
+
+  mcp-oss-check:
+    name: MCP OSS Server Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mcp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PyYAML & Pytest
+        run: python -m pip install pyyaml pytest
+      - name: Run MCP OSS tests
+        run: pytest -v
+
+  frontend-check:
+    name: Frontend Typecheck & Bundle Budget
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+      - name: TypeScript check
+        run: npm run typecheck
+      - name: Production build
+        run: npm run build
