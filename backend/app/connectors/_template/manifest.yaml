@@ -1,0 +1,31 @@
+slug: template
+display_name: "Template PSP (Example)"
+region: global
+countries:
+  - BJ
+  - SN
+  - CI
+  - CM
+currencies:
+  - XOF
+  - XAF
+  - USD
+methods:
+  - mobile_money
+  - card
+credentials_schema:
+  - name: api_key
+    label: "API Key"
+    secret: true
+    required: true
+    placeholder: "pk_sandbox_..."
+  - name: webhook_secret
+    label: "Webhook Signing Secret"
+    secret: true
+    required: true
+    placeholder: "whsec_..."
+supports_sandbox: true
+supports_refund: true
+supports_balance: false
+supports_payout: false
+requires_polling_fallback: false
