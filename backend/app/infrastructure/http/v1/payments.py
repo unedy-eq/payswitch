@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.initiate_payment import (
@@ -99,6 +100,29 @@ def _to_response(payment: Payment) -> PaymentResponse:
     )
 
 
+def _ensure_idempotent_match(
+    existing: Payment, *, amount: int, currency: str, country: str
+) -> PaymentResponse:
+    """@brief Retourne le paiement existant si les paramètres correspondent, sinon lève HTTP 409.
+
+    @param existing Enregistrement `Payment` déjà persisté pour `(tenant_id, idempotency_key)`.
+    @param amount Montant attendu en plus petite unité monétaire.
+    @param currency Code devise ISO-4217 normalisé en majuscules.
+    @param country Code pays ISO-2 normalisé en majuscules.
+    @return Réponse API normalisée du paiement existant.
+    @throws HTTPException 409 (`IDEMPOTENCY_CONFLICT`) si les paramètres divergent.
+    """
+    if existing.amount != amount or existing.currency != currency or existing.country != country:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "IDEMPOTENCY_CONFLICT",
+                "message": "Idempotency-Key déjà utilisée avec des paramètres différents.",
+            },
+        )
+    return _to_response(existing)
+
+
 @router.post("", response_model=PaymentResponse, status_code=status.HTTP_201_CREATED)
 async def create_payment(
     payload: CreatePaymentRequest,
@@ -135,19 +159,9 @@ async def create_payment(
     existing_stmt = select(Payment).where(Payment.tenant_id == ctx.tenant_id, Payment.idempotency_key == idem)
     existing = (await db.execute(existing_stmt)).scalar_one_or_none()
     if existing is not None:
-        if (
-            existing.amount != payload.amount
-            or existing.currency != currency_code
-            or existing.country != country_code
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail={
-                    "code": "IDEMPOTENCY_CONFLICT",
-                    "message": "Idempotency-Key déjà utilisée avec des paramètres différents.",
-                },
-            )
-        return _to_response(existing)
+        return _ensure_idempotent_match(
+            existing, amount=payload.amount, currency=currency_code, country=country_code
+        )
 
     configs_stmt = select(ProviderConfig).where(
         ProviderConfig.tenant_id == ctx.tenant_id,
@@ -226,7 +240,16 @@ async def create_payment(
         metadata_json=payload.metadata,
     )
     db.add(payment)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        existing = (await db.execute(existing_stmt)).scalar_one_or_none()
+        if existing is None:
+            raise
+        return _ensure_idempotent_match(
+            existing, amount=payload.amount, currency=currency_code, country=country_code
+        )
     await db.refresh(payment)
     return _to_response(payment)
 
