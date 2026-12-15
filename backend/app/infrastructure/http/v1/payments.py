@@ -101,18 +101,24 @@ def _to_response(payment: Payment) -> PaymentResponse:
 
 
 def _ensure_idempotent_match(
-    existing: Payment, *, amount: int, currency: str, country: str
+    existing: Payment, *, mode: str, amount: int, currency: str, country: str
 ) -> PaymentResponse:
     """@brief Retourne le paiement existant si les paramètres correspondent, sinon lève HTTP 409.
 
     @param existing Enregistrement `Payment` déjà persisté pour `(tenant_id, idempotency_key)`.
+    @param mode Environnement attendu (`test` ou `live`).
     @param amount Montant attendu en plus petite unité monétaire.
     @param currency Code devise ISO-4217 normalisé en majuscules.
     @param country Code pays ISO-2 normalisé en majuscules.
     @return Réponse API normalisée du paiement existant.
     @throws HTTPException 409 (`IDEMPOTENCY_CONFLICT`) si les paramètres divergent.
     """
-    if existing.amount != amount or existing.currency != currency or existing.country != country:
+    if (
+        existing.mode != mode
+        or existing.amount != amount
+        or existing.currency != currency
+        or existing.country != country
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
@@ -138,6 +144,11 @@ async def create_payment(
             detail={"code": "INVALID_REQUEST", "message": "Header Idempotency-Key obligatoire."},
         )
     idem = idempotency_key.strip()
+    if len(idem) > 128:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"code": "INVALID_REQUEST", "message": "Idempotency-Key ne doit pas dépasser 128 caractères."},
+        )
     currency_code = payload.currency.upper()
     country_code = payload.country.upper()
 
@@ -160,7 +171,7 @@ async def create_payment(
     existing = (await db.execute(existing_stmt)).scalar_one_or_none()
     if existing is not None:
         return _ensure_idempotent_match(
-            existing, amount=payload.amount, currency=currency_code, country=country_code
+            existing, mode=ctx.mode, amount=payload.amount, currency=currency_code, country=country_code
         )
 
     configs_stmt = select(ProviderConfig).where(
@@ -248,7 +259,7 @@ async def create_payment(
         if existing is None:
             raise
         return _ensure_idempotent_match(
-            existing, amount=payload.amount, currency=currency_code, country=country_code
+            existing, mode=ctx.mode, amount=payload.amount, currency=currency_code, country=country_code
         )
     await db.refresh(payment)
     return _to_response(payment)
@@ -264,6 +275,8 @@ async def get_payment(
 ) -> PaymentResponse:
     """@brief Consulte un paiement (strictement isolé au tenant) avec option `?sync=true`."""
     stmt = select(Payment).where(Payment.id == payment_id, Payment.tenant_id == ctx.tenant_id)
+    if ctx.mode == "test":
+        stmt = stmt.where(Payment.mode == "test")
     payment = (await db.execute(stmt)).scalar_one_or_none()
     if payment is None:
         raise HTTPException(
@@ -322,13 +335,18 @@ async def refund_payment(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """@brief Déclenche un remboursement sur un paiement `SUCCEEDED` et écrit en Outbox."""
-    if not idempotency_key or not idempotency_key.strip():
+    if not idempotency_key or not idempotency_key.strip() or len(idempotency_key.strip()) > 128:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail={"code": "INVALID_REQUEST", "message": "Header Idempotency-Key obligatoire."},
+            detail={
+                "code": "INVALID_REQUEST",
+                "message": "Header Idempotency-Key obligatoire (max 128 caractères).",
+            },
         )
 
     stmt = select(Payment).where(Payment.id == payment_id, Payment.tenant_id == ctx.tenant_id)
+    if ctx.mode == "test":
+        stmt = stmt.where(Payment.mode == "test")
     payment = (await db.execute(stmt)).scalar_one_or_none()
     if payment is None:
         raise HTTPException(

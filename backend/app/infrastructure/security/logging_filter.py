@@ -8,6 +8,7 @@ import re
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]+", re.IGNORECASE), r"\1[REDACTED]"),
     (re.compile(r"\b(ps_(?:live|test)_[A-Za-z0-9_\-]+)"), "[REDACTED_PS_KEY]"),
+    (re.compile(r"\b(ps_sess_[A-Za-z0-9._\-]+)"), "[REDACTED_PS_SESS]"),
     (re.compile(r"\b(sk_(?:live|test)_[A-Za-z0-9_\-]+)"), "[REDACTED_SK_KEY]"),
     (re.compile(r"\b(whsec_[A-Za-z0-9_\-]+)"), "[REDACTED_WHSEC]"),
     (

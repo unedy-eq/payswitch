@@ -163,6 +163,8 @@ async def list_admin_payments(
     @return Page de paiements strictement isolée au tenant authentifié.
     """
     filters: list[Any] = [Payment.tenant_id == ctx.tenant_id]
+    if ctx.mode == "test":
+        filters.append(Payment.mode == "test")
     if query.status is not None:
         filters.append(Payment.status == query.status)
     if query.provider is not None:
@@ -211,10 +213,16 @@ async def list_admin_webhooks(
     if query.payment_id is not None:
         filters.append(WebhookDelivery.payment_id == query.payment_id)
 
-    total = int((await db.execute(select(func.count(WebhookDelivery.id)).where(*filters))).scalar_one())
+    count_stmt = select(func.count(WebhookDelivery.id))
+    rows_stmt = select(WebhookDelivery)
+    if ctx.mode == "test":
+        count_stmt = count_stmt.join(Payment, WebhookDelivery.payment_id == Payment.id)
+        rows_stmt = rows_stmt.join(Payment, WebhookDelivery.payment_id == Payment.id)
+        filters.append(Payment.mode == "test")
+
+    total = int((await db.execute(count_stmt.where(*filters))).scalar_one())
     stmt = (
-        select(WebhookDelivery)
-        .where(*filters)
+        rows_stmt.where(*filters)
         .order_by(WebhookDelivery.created_at.desc(), WebhookDelivery.id.desc())
         .limit(query.limit)
         .offset(query.offset)

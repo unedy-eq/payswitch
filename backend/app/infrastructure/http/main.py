@@ -16,7 +16,7 @@ from app.application.dispatch_outbox import OutboxDispatcher
 from app.application.plugin_loader import load_external_app_extensions
 from app.infrastructure.config import Settings, get_settings
 from app.infrastructure.http.container import RuntimeContainer, build_default_container
-from app.infrastructure.http.v1 import admin, api_keys, catalog, health, payments, providers, webhooks
+from app.infrastructure.http.v1 import admin, admin_auth, api_keys, catalog, health, payments, providers, webhooks
 from app.infrastructure.persistence.database import get_session_factory
 from app.infrastructure.persistence.models import Tenant
 from app.infrastructure.persistence.outbox_repository import SqlAlchemyOutboxRepository
@@ -145,6 +145,7 @@ def create_app(
     app.include_router(payments.router)
     app.include_router(webhooks.router)
     app.include_router(admin.router)
+    app.include_router(admin_auth.router)
 
     # Montage automatique des extensions privées externes (ex. payswitch-cloud) si installées
     load_external_app_extensions(app)
