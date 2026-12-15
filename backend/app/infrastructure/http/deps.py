@@ -15,15 +15,22 @@ from app.infrastructure.http.container import RuntimeContainer
 from app.infrastructure.persistence.database import get_db
 from app.infrastructure.persistence.models import ApiKey, AuditLog, Tenant
 from app.infrastructure.security.auth import constant_time_equals, hash_api_key, hash_ip_address
+from app.infrastructure.security.session import verify_admin_session_token
 
 
 @dataclass(frozen=True)
 class AuthenticatedContext:
-    """@brief Contexte authentifié dérivé strictement de la clé API (jamais du body/URL)."""
+    """@brief Contexte authentifié dérivé strictement de la clé API ou du jeton de session."""
 
     tenant_id: uuid.UUID
-    api_key_id: uuid.UUID
+    api_key_id: uuid.UUID | None
     mode: str
+    auth_type: str = "api_key"
+
+    @property
+    def actor_id(self) -> str:
+        """@brief Identifiant d'acteur normalisé pour l'audit (`api_key:<id>` ou `session:<tenant_id>`)."""
+        return f"{self.auth_type}:{self.api_key_id or self.tenant_id}"
 
 
 def get_container(request: Request) -> RuntimeContainer:
@@ -44,10 +51,10 @@ async def get_authenticated_context(
         )
 
     raw_key = authorization.removeprefix("Bearer ").strip()
-    if not raw_key.startswith(("ps_live_", "ps_test_")):
+    if not raw_key.startswith(("ps_live_", "ps_test_", "ps_sess_")):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail={"code": "UNAUTHORIZED", "message": "Format de clé API invalide."},
+            detail={"code": "UNAUTHORIZED", "message": "Format de clé API ou de session invalide."},
         )
 
     computed_hash = hash_api_key(raw_key)
@@ -61,6 +68,22 @@ async def get_authenticated_context(
             headers={"Retry-After": str(retry_after)},
             detail={"code": "RATE_LIMIT_EXCEEDED", "message": "Quota de requêtes dépassé."},
         )
+
+    if raw_key.startswith("ps_sess_"):
+        try:
+            claims = verify_admin_session_token(raw_key, secret=container.settings.admin_session_secret)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"code": "UNAUTHORIZED", "message": "Jeton de session invalide ou expiré."},
+            ) from exc
+        tenant = (await db.execute(select(Tenant).where(Tenant.id == claims.tenant_id))).scalar_one_or_none()
+        if tenant is None or not tenant.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail={"code": "UNAUTHORIZED", "message": "Accès refusé pour ce workspace."},
+            )
+        return AuthenticatedContext(tenant_id=tenant.id, api_key_id=None, mode=claims.mode, auth_type="session")
 
     stmt = (
         select(ApiKey, Tenant)

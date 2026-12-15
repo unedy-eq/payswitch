@@ -197,6 +197,8 @@ async def replay_webhook_delivery(
     stmt = select(WebhookDelivery).where(
         WebhookDelivery.id == delivery_id, WebhookDelivery.tenant_id == ctx.tenant_id
     )
+    if ctx.mode == "test":
+        stmt = stmt.join(Payment, WebhookDelivery.payment_id == Payment.id).where(Payment.mode == "test")
     delivery = (await db.execute(stmt)).scalar_one_or_none()
     if delivery is None:
         raise HTTPException(

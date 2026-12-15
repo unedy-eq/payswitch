@@ -60,11 +60,10 @@ async def list_providers(
     db: AsyncSession = Depends(get_db),
 ) -> list[ProviderSummaryResponse]:
     """@brief Liste les prestataires configurés pour le tenant authentifié (clés masquées)."""
-    stmt = (
-        select(ProviderConfig)
-        .where(ProviderConfig.tenant_id == ctx.tenant_id)
-        .order_by(ProviderConfig.priority.asc(), ProviderConfig.provider.asc())
-    )
+    stmt = select(ProviderConfig).where(ProviderConfig.tenant_id == ctx.tenant_id)
+    if ctx.mode == "test":
+        stmt = stmt.where(ProviderConfig.mode == "test")
+    stmt = stmt.order_by(ProviderConfig.priority.asc(), ProviderConfig.provider.asc())
     rows = (await db.execute(stmt)).scalars().all()
     return [
         ProviderSummaryResponse(
@@ -89,6 +88,11 @@ async def upsert_provider_config(
     db: AsyncSession = Depends(get_db),
 ) -> ProviderSummaryResponse:
     """@brief Chiffre via `SecretCipherPort` (AAD `tenant_id:provider`) et enregistre les clés BYOK."""
+    if ctx.mode == "test" and payload.mode == "live":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "FORBIDDEN", "message": "Un contexte test ne peut pas modifier un PSP live."},
+        )
     slug = provider.strip().lower()
     encrypted_blob, key_version = container.cipher.encrypt(
         payload.credentials,
@@ -127,7 +131,7 @@ async def upsert_provider_config(
     await write_audit_log(
         db,
         tenant_id=ctx.tenant_id,
-        actor_id=f"api_key:{ctx.api_key_id}",
+        actor_id=ctx.actor_id,
         action="provider.key_updated",
         resource_id=f"{slug}:{payload.mode}",
         request=request,
@@ -153,6 +157,11 @@ async def test_provider_connection(
     db: AsyncSession = Depends(get_db),
 ) -> ProviderTestResponse:
     """@brief Déchiffre les clés BYOK et teste la connexion réelle auprès du PSP avant activation."""
+    if ctx.mode == "test" and mode == "live":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "FORBIDDEN", "message": "Un contexte test ne peut pas tester un PSP live."},
+        )
     slug = provider.strip().lower()
     stmt = select(ProviderConfig).where(
         ProviderConfig.tenant_id == ctx.tenant_id,

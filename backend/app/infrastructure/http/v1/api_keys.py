@@ -55,7 +55,10 @@ async def list_api_keys(
     db: AsyncSession = Depends(get_db),
 ) -> list[ApiKeyResponse]:
     """@brief Liste les clés API du tenant authentifié (préfixe et métadonnées uniquement)."""
-    stmt = select(ApiKey).where(ApiKey.tenant_id == ctx.tenant_id).order_by(ApiKey.created_at.desc())
+    stmt = select(ApiKey).where(ApiKey.tenant_id == ctx.tenant_id)
+    if ctx.mode == "test":
+        stmt = stmt.where(ApiKey.mode == "test")
+    stmt = stmt.order_by(ApiKey.created_at.desc())
     rows = (await db.execute(stmt)).scalars().all()
     return [
         ApiKeyResponse(
@@ -79,6 +82,11 @@ async def create_api_key(
     db: AsyncSession = Depends(get_db),
 ) -> CreatedApiKeyResponse:
     """@brief Génère une nouvelle clé API (256 bits d'entropie hybride) et stocke son hash SHA-256."""
+    if ctx.mode == "test" and payload.mode == "live":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "FORBIDDEN", "message": "Un contexte test ne peut pas créer de clé live."},
+        )
     raw_key, key_prefix, key_hash = generate_api_key(payload.mode)
     api_key = ApiKey(
         tenant_id=ctx.tenant_id,
@@ -92,7 +100,7 @@ async def create_api_key(
     await write_audit_log(
         db,
         tenant_id=ctx.tenant_id,
-        actor_id=f"api_key:{ctx.api_key_id}",
+        actor_id=ctx.actor_id,
         action="api_key.created",
         resource_id=str(api_key.id),
         request=request,
@@ -126,11 +134,16 @@ async def revoke_api_key(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"code": "NOT_FOUND", "message": "Clé API introuvable."},
         )
+    if ctx.mode == "test" and api_key.mode == "live":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "FORBIDDEN", "message": "Un contexte test ne peut pas révoquer une clé live."},
+        )
     api_key.revoked_at = datetime.now(UTC)
     await write_audit_log(
         db,
         tenant_id=ctx.tenant_id,
-        actor_id=f"api_key:{ctx.api_key_id}",
+        actor_id=ctx.actor_id,
         action="api_key.revoked",
         resource_id=str(api_key.id),
         request=request,

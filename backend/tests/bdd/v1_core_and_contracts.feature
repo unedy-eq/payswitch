@@ -86,3 +86,46 @@ Fonctionnalité: Noyau Open-Core PaySwitch et contrats des connecteurs PSP V1
     Alors toutes les requêtes aboutissent sans erreur HTTP 500 et retournent le même identifiant de paiement
     Et exactement 1 seule ligne est persistée en table "payments" pour cette clé d'idempotence
     Et un appel ultérieur avec la même "Idempotency-Key" et un montant différent est rejeté avec HTTP 409 Conflict
+
+  Scénario: Réordonnancement atomique du routage PSP et traçabilité AuditLog S-08
+    Étant donné un marchand authentifié possédant les prestataires "fedapay" en priorité 1 et "wave" en priorité 2 en mode "live"
+    Quand le marchand appelle "PATCH /v1/admin/routing/order" avec "wave" en priorité 1 et "fedapay" en priorité 2
+    Alors l'API répond avec le code HTTP 200 et retourne les items triés "wave" (1) puis "fedapay" (2) pour le mode "live"
+    Et les priorités sont mises à jour de manière atomique en table "provider_configs"
+    Et une entrée immuable "routing.order.updated" est enregistrée dans "audit_logs" pour ce tenant
+
+  Scénario: Rejet des doublons, listes vides et tentatives cross-tenant sur PATCH /v1/admin/routing/order
+    Étant donné un Tenant A authentifié et un prestataire "cinetpay" configuré uniquement pour un Tenant B
+    Quand le Tenant A soumet une liste de priorités vide ou contenant un prestataire en doublon
+    Alors l'API rejette la requête avec HTTP 400 ou HTTP 422 sans modifier la configuration existante
+    Et quand le Tenant A tente de réordonner un prestataire inconnu ou le prestataire "cinetpay" du Tenant B
+    Alors l'API rejette la requête avec HTTP 404 sans aucun effet de bord
+
+  Scénario: Hachage sécurisé scrypt et cycle de vie d'une session Admin Dashboard HMAC-SHA256
+    Étant donné un mot de passe administrateur et un secret de session serveur "ADMIN_SESSION_SECRET"
+    Quand le système hache le mot de passe avec "scrypt" deux fois de suite
+    Alors les deux empreintes produites utilisent des sels distincts, valident le mot de passe exact et rejettent un mot de passe erroné
+    Et quand un jeton de session "ps_sess_..." est signé en HMAC-SHA256
+    Alors la vérification accepte le jeton intègre et rejette tout jeton altéré d'un caractère ou expiré
+
+  Scénario: Échange de clé API contre une session Admin et accès aux routes protégées
+    Étant donné un marchand authentifié disposant d'une clé Bearer "ps_live_..."
+    Quand le marchand appelle "POST /v1/admin/auth/session" avec cette clé API
+    Alors l'API retourne HTTP 200 avec un "access_token" préfixé "ps_sess_", "token_type" égal à "bearer", "expires_in", "tenant_id" et "mode"
+    Et les appels ultérieurs à "GET /v1/admin/auth/me" et "GET /v1/admin/payments" avec "Bearer <access_token>" retournent HTTP 200
+    Mais tout appel avec un jeton "ps_sess_..." altéré est rejeté avec HTTP 401
+
+  Scénario: Cloisonnement M-01 d'une clé ps_test_ sur GET /v1/admin/payments
+    Étant donné un marchand possédant des paiements en mode "live" et une clé API de mode "test" préfixée "ps_test_"
+    Quand le marchand appelle "GET /v1/admin/payments?mode=live" avec sa clé "ps_test_"
+    Alors l'API répond HTTP 200 mais ne retourne aucun paiement "live" avec "total" égal à 0
+
+  Scénario: Conflit M-02 d'idempotence inter-modes test et live
+    Étant donné un marchand possédant une clé "ps_test_" et une clé "ps_live_" avec un prestataire actif dans les deux modes
+    Quand le marchand crée un paiement en mode "test" avec une "Idempotency-Key" donnée puis réutilise la même clé en mode "live" avec les mêmes montant, devise et pays
+    Alors l'API rejette la seconde requête avec HTTP 409 Conflict et le code "IDEMPOTENCY_CONFLICT"
+
+  Scénario: Rejet m-01 d'une Idempotency-Key dépassant 128 caractères
+    Étant donné un marchand authentifié initiant un paiement via "POST /v1/payments"
+    Quand l'en-tête "Idempotency-Key" contient 129 caractères
+    Alors l'API rejette la requête avec HTTP 400 Bad Request et le code "INVALID_REQUEST"
