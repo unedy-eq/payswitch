@@ -163,4 +163,26 @@ Fonctionnalité: Noyau Open-Core PaySwitch et contrats des connecteurs PSP V1
     Alors le 3e paiement récent n'est pas affamé par la fenêtre de lot et est interrogé auprès du prestataire
     Et il transitionne vers "SUCCEEDED" avec émission exacte d'une ligne "WebhookDelivery"
 
+  Scénario: Image Docker backend multi-stage non-root avec healthcheck et exclusion des secrets
+    Étant donné le fichier "backend/Dockerfile" et le fichier ".dockerignore" à la racine du dépôt
+    Quand l'audit de packaging inspecte la structure du Dockerfile et du ".dockerignore"
+    Alors le Dockerfile définit au moins 2 étapes "FROM ... AS ...", bascule sur l'utilisateur non-root "payswitch", expose le port "8000" et déclare un "HEALTHCHECK" ciblant "/v1/health"
+    Et le Dockerfile n'embarque aucun fichier ".env" ni secret en dur
+    Et le fichier ".dockerignore" exclut ".env", ".git", ".venv", "node_modules" et "__pycache__"
+
+  Scénario: Déploiement Docker Compose en profil solo par défaut sans dépendance Redis
+    Étant donné le fichier "docker-compose.yml" à la racine du dépôt
+    Quand l'orchestration démarre avec le profil par défaut sans activer le profil "ha"
+    Alors le service "postgres" utilise l'image "postgres:16-alpine" avec un "healthcheck" et une substitution "${...}" pour le mot de passe
+    Et le service "api" configure "DEPLOYMENT_MODE" avec la valeur par défaut "solo", définit un "healthcheck" et dépend de "postgres" avec "condition: service_healthy"
+    Et le service "api" n'impose aucune dépendance obligatoire vers "redis"
+
+  Scénario: Activation optionnelle du profil HA Docker Compose avec Redis et worker dédiés
+    Étant donné le fichier "docker-compose.yml" à la racine du dépôt
+    Quand l'opérateur inspecte les services de haute disponibilité
+    Alors le service "redis" utilise l'image "redis:7-alpine" et est cantonné au profil "ha"
+    Et le service "worker" est cantonné au profil "ha"
+    Et aucun secret en dur ("ps_live_", "sk_live_", clé base64 ou mot de passe sans substitution "${...}") n'est présent dans "docker-compose.yml"
+
+
 

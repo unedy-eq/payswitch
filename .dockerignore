@@ -1,0 +1,39 @@
+# Secrets and local environment files
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Version control
+.git
+.gitignore
+.github
+
+# Python virtual environments and caches
+.venv
+**/.venv
+__pycache__
+**/__pycache__
+*.py[cod]
+*$py.class
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+
+# Node / frontend artifacts
+node_modules
+**/node_modules
+dist
+**/dist
+
+# Documentation and local databases
+docs
+*.db
+*.sqlite
+*.sqlite3
+
+# OS metadata
+.DS_Store
+Thumbs.db
