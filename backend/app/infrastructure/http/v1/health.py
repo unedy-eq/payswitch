@@ -13,6 +13,7 @@ router = APIRouter(tags=["health"])
 
 
 @router.get("/health")
+@router.get("/v1/health")
 async def health_check() -> dict[str, str]:
     """@brief Sonde liveness vérifiant que le processus FastAPI répond."""
     return {"status": "ok"}
