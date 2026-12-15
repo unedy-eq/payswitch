@@ -129,3 +129,38 @@ Fonctionnalité: Noyau Open-Core PaySwitch et contrats des connecteurs PSP V1
     Étant donné un marchand authentifié initiant un paiement via "POST /v1/payments"
     Quand l'en-tête "Idempotency-Key" contient 129 caractères
     Alors l'API rejette la requête avec HTTP 400 Bad Request et le code "INVALID_REQUEST"
+
+  Scénario: Éligibilité stricte aux paliers de polling sécurité (+15s, +45s, +120s)
+    Étant donné un calendrier de polling fixé aux paliers 15, 45 et 120 secondes après création du paiement
+    Quand "is_payment_due_for_poll" évalue un paiement créé à T0 avant +15s
+    Alors le paiement n'est pas encore éligible au polling
+    Et le paiement devient éligible exactement à +15s pour la tentative 0, à +45s pour la tentative 1 et à +120s pour la tentative 2
+    Mais dès que le compteur de tentatives atteint ou dépasse 3
+    Alors le paiement n'est plus jamais éligible au polling
+
+  Scénario: Polling sécurité MTN MoMo avec transition atomique PENDING vers SUCCEEDED et Outbox
+    Étant donné un connecteur configuré avec "requires_polling_fallback=True" et un paiement "PENDING" vieux de 20 secondes
+    Quand "PendingPaymentPoller.poll_due_payments" interroge le prestataire et reçoit le statut "SUCCEEDED"
+    Alors le paiement transitionne de manière atomique de "PENDING" vers "SUCCEEDED" en base de données
+    Et exactement 1 ligne "WebhookDelivery" de type "payment.succeeded" est créée dans l'Outbox transactionnel
+
+  Scénario: Ignorance stricte des prestataires ne nécessitant pas de polling de secours
+    Étant donné un connecteur configuré avec "requires_polling_fallback=False" et un paiement "PENDING" vieux de 20 secondes
+    Quand "PendingPaymentPoller.poll_due_payments" s'exécute
+    Alors la méthode "get_payment_status" du prestataire n'est jamais appelée
+    Et le paiement reste à l'état "PENDING" sans création de ligne "WebhookDelivery"
+
+  Scénario: Tolérance aux pannes réseau temporaires et arrêt borné après 3 tentatives de polling
+    Étant donné un connecteur configuré avec "requires_polling_fallback=True" dont "get_payment_status" lève alternativement "RuntimeError" et "httpx.HTTPError"
+    Quand "PendingPaymentPoller.poll_due_payments" est exécuté successivement aux paliers +15s, +45s, +120s puis +300s
+    Alors le poller capture chaque erreur sans planter et incrémente son compteur interne de tentatives
+    Et le paiement reste à l'état "PENDING" sans émission de "WebhookDelivery"
+    Et aucun appel supplémentaire à "get_payment_status" n'est effectué après la 3e tentative
+
+  Scénario: Protection anti-famine R-01 face aux paiements PENDING épuisés ou obsolètes
+    Étant donné un poller configuré avec "batch_size=2" et 2 paiements "PENDING" ayant épuisé leurs 3 tentatives ou âgés de plus de 15 minutes
+    Quand un 3e paiement "PENDING" récent âgé de 20 secondes est présent et que "poll_due_payments" s'exécute
+    Alors le 3e paiement récent n'est pas affamé par la fenêtre de lot et est interrogé auprès du prestataire
+    Et il transitionne vers "SUCCEEDED" avec émission exacte d'une ligne "WebhookDelivery"
+
+

@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from app.application.dispatch_outbox import OutboxDispatcher
 from app.application.plugin_loader import load_external_app_extensions
+from app.application.poll_pending_payments import PendingPaymentPoller
 from app.infrastructure.config import Settings, get_settings
 from app.infrastructure.http.container import RuntimeContainer, build_default_container
 from app.infrastructure.http.v1 import admin, admin_auth, api_keys, catalog, health, payments, providers, webhooks
@@ -23,6 +24,9 @@ from app.infrastructure.persistence.outbox_repository import SqlAlchemyOutboxRep
 from app.infrastructure.security.auth import compute_webhook_signature, validate_outbound_webhook_url
 from app.infrastructure.security.entropy import DrandEntropySource, get_entropy_pool
 from app.infrastructure.security.logging_filter import SensitiveDataFilter
+
+logger = logging.getLogger(__name__)
+_POLLING_LOOP_INTERVAL_SECONDS = 5.0
 
 
 def create_app(
@@ -69,6 +73,11 @@ def create_app(
                 signature_fn=compute_webhook_signature,
                 url_validator_fn=validate_outbound_webhook_url,
             )
+            poller = PendingPaymentPoller(
+                session_factory=session_factory,
+                registry=runtime.registry,
+                cipher=runtime.cipher,
+            )
 
             async def _resolve_target(tenant_id: uuid.UUID) -> tuple[str, str] | None:
                 async with session_factory() as db:
@@ -91,7 +100,19 @@ def create_app(
                     except TimeoutError:
                         continue
 
+            async def _polling_loop() -> None:
+                while not stop_event.is_set():
+                    try:
+                        await poller.poll_due_payments()
+                    except Exception as exc:
+                        logger.warning("Erreur dans la boucle de polling PSP (%s).", type(exc).__name__)
+                    try:
+                        await asyncio.wait_for(stop_event.wait(), timeout=_POLLING_LOOP_INTERVAL_SECONDS)
+                    except TimeoutError:
+                        continue
+
             tasks.append(asyncio.create_task(_outbox_loop()))
+            tasks.append(asyncio.create_task(_polling_loop()))
 
         yield
 
