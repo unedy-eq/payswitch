@@ -184,5 +184,31 @@ Fonctionnalité: Noyau Open-Core PaySwitch et contrats des connecteurs PSP V1
     Et le service "worker" est cantonné au profil "ha"
     Et aucun secret en dur ("ps_live_", "sk_live_", clé base64 ou mot de passe sans substitution "${...}") n'est présent dans "docker-compose.yml"
 
+  Scénario: Précision monétaire BIGINT de bout en bout sur XOF, EUR, TND et LYD et rejet des entrées invalides
+    Étant donné un marchand authentifié disposant d'un prestataire actif supportant "XOF", "EUR", "TND" et "LYD"
+    Quand le marchand convertit puis crée des paiements via "POST /v1/payments" pour "25000" millimes en "TND", "12500" millimes en "LYD", "15000" en "XOF" et "1999" centimes en "EUR"
+    Alors l'API crée chaque paiement avec le code HTTP 201 et restitue les montants entiers exacts via "GET /v1/admin/payments" sans aucune perte d'arrondi
+    Et la reconversion par "from_minor_units" retourne exactement "25.000", "12.500", "15000" et "19.99"
+    Mais quand le marchand soumet une devise inconnue "XXX"
+    Alors l'API rejette la requête avec HTTP 400
+    Et quand le marchand soumet un montant nul ou négatif
+    Alors l'API rejette la requête avec HTTP 422
+
+  Scénario: Latence de bascule CircuitBreaker inférieure à 10 ms sur 50 appels consécutifs
+    Étant donné un prestataire primaire dont le circuit est passé à l'état "OPEN" et un prestataire secondaire sain
+    Quand l'orchestrateur exécute 50 appels consécutifs "InitiatePaymentUseCase.execute"
+    Alors tous les appels basculent vers le prestataire secondaire sans envoyer aucun appel au prestataire primaire
+    Et chaque résultat contient un historique "failover_history" non vide indiquant "circuit_open"
+    Et la latence moyenne ainsi que le percentile p95 mesurés sur les 50 appels sont strictement inférieurs à 10.0 ms
+
+  Scénario: Smoke E2E complet en Mode Solo sans Redis du paiement jusqu'à la livraison Outbox
+    Étant donné une instance FastAPI PaySwitch démarrée en mode "solo" sans Redis avec un prestataire actif et un marchand configuré avec URL et secret webhook
+    Quand l'opérateur vérifie "GET /v1/health" puis consulte "GET /v1/admin/providers/catalog" et initie un paiement via "POST /v1/payments"
+    Et qu'un webhook PSP entrant signé en HMAC-SHA256 sur "raw_body" confirme le paiement
+    Et que "OutboxDispatcher.process_batch" distribue les événements en attente
+    Alors le paiement apparaît avec le statut "SUCCEEDED" sur "GET /v1/admin/payments"
+    Et la livraison webhook sortante apparaît avec le statut "DELIVERED" sur "GET /v1/admin/webhooks"
+
+
 
 
