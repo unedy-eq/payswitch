@@ -16,6 +16,7 @@ import pytest
 import respx
 
 from app.application.plugin_loader import parse_manifest_file
+from app.domain import entities
 from app.domain.ports import BasePaymentProvider
 from tests.contract_suite import assert_provider_contract, assert_provider_runtime_contract
 
@@ -288,3 +289,58 @@ async def test_fedapay_refund_returns_false_without_network_call() -> None:
                 await provider.refund_payment(creds, "sandbox", "../12345")
             with pytest.raises(ValueError):
                 await provider.refund_payment(creds, "sandbox", "12345", amount=0)
+
+
+async def test_fedapay_quota_rejection_vs_standard_http_errors() -> None:
+    """@brief Vérifie `ProviderQuotaExceededError` sur HTTP 422/400 limite vs exclusion 401/500/429."""
+    quota_exc_cls = getattr(entities, "ProviderQuotaExceededError", None)
+    assert isinstance(quota_exc_cls, type) and issubclass(quota_exc_cls, Exception), (
+        "ProviderQuotaExceededError doit être défini dans app.domain.entities."
+    )
+    creds = _sample_credentials()
+
+    with respx.mock(assert_all_called=True) as mock_router:
+        mock_router.post(f"{SANDBOX_BASE_URL}/transactions").mock(
+            side_effect=[
+                httpx.Response(422, json={"message": "Plafond de transaction dépassé"}),
+                httpx.Response(400, json={"message": "Monthly limit exceeded"}),
+                httpx.Response(401, json={"message": "Unauthorized"}),
+                httpx.Response(500, json={"message": "Internal server error"}),
+                httpx.Response(429, json={"message": "Too many requests"}),
+            ]
+        )
+
+        async with httpx.AsyncClient() as http_client:
+            provider = _load_fedapay_provider(http_client)
+            for idx in range(2):
+                with pytest.raises(quota_exc_cls):
+                    await provider.create_payment(
+                        creds,
+                        "test",
+                        amount=15000,
+                        currency="XOF",
+                        country="BJ",
+                        description="Test quota FedaPay",
+                        return_url="https://merchant.example.com/return",
+                        cancel_url=None,
+                        customer={"email": "client@example.com"},
+                        idempotency_key=f"idem_fdp_quota_{idx}",
+                        webhook_url="https://api.example.com/v1/webhooks/fedapay",
+                    )
+
+            for idx in range(3):
+                with pytest.raises(RuntimeError) as exc_info:
+                    await provider.create_payment(
+                        creds,
+                        "test",
+                        amount=15000,
+                        currency="XOF",
+                        country="BJ",
+                        description="Test exclusion FedaPay",
+                        return_url="https://merchant.example.com/return",
+                        cancel_url=None,
+                        customer={"email": "client@example.com"},
+                        idempotency_key=f"idem_fdp_excl_{idx}",
+                        webhook_url="https://api.example.com/v1/webhooks/fedapay",
+                    )
+                assert not isinstance(exc_info.value, quota_exc_cls)

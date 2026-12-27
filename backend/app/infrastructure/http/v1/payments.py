@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any, cast
+from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -17,11 +17,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.initiate_payment import (
     NoCompatibleProviderError,
     UpstreamProvidersUnavailableError,
+    invoke_finalize_selection,
 )
 from app.application.plugin_loader import ProviderNotFoundError
 from app.domain.currencies import get_currency_decimals
 from app.domain.entities import PaymentCandidate
-from app.domain.ports import ContextualRouterExtensionPort
 from app.infrastructure.http.container import RuntimeContainer
 from app.infrastructure.http.deps import AuthenticatedContext, get_authenticated_context, get_container
 from app.infrastructure.persistence.database import get_db
@@ -263,30 +263,41 @@ async def create_payment(
         customer_email=payload.customer.email,
         metadata_json=stored_metadata,
     )
-    finalize_fn = getattr(container.router_extension, "finalize_selection", None)
     db.add(payment)
     try:
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        if callable(finalize_fn):
-            await cast(ContextualRouterExtensionPort, container.router_extension).finalize_selection(
-                outcome.reservation_token,
-                succeeded=False,
-                selected_provider=None,
-            )
+        await invoke_finalize_selection(
+            container.router_extension,
+            outcome.reservation_token,
+            succeeded=False,
+            selected_provider=None,
+            rejected_providers=outcome.rejected_providers,
+            succeeded_amount=None,
+            tenant_id=ctx.tenant_id,
+            mode=ctx.mode,
+            currency=currency_code,
+            outcome_reason="idempotency_conflict",
+        )
         existing = (await db.execute(existing_stmt)).scalar_one_or_none()
         if existing is None:
             raise
         return _ensure_idempotent_match(
             existing, mode=ctx.mode, amount=payload.amount, currency=currency_code, country=country_code
         )
-    if callable(finalize_fn):
-        await cast(ContextualRouterExtensionPort, container.router_extension).finalize_selection(
-            outcome.reservation_token,
-            succeeded=True,
-            selected_provider=outcome.provider,
-        )
+    await invoke_finalize_selection(
+        container.router_extension,
+        outcome.reservation_token,
+        succeeded=True,
+        selected_provider=outcome.provider,
+        rejected_providers=outcome.rejected_providers,
+        succeeded_amount=payload.amount,
+        tenant_id=ctx.tenant_id,
+        mode=ctx.mode,
+        currency=currency_code,
+        outcome_reason=outcome.outcome_reason or "payment_initiated",
+    )
     await db.refresh(payment)
     return _to_response(payment)
 

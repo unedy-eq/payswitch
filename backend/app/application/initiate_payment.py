@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import inspect
+import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -15,9 +17,23 @@ from app.domain.entities import (
     PaymentCandidate,
     ProviderManifest,
     ProviderPaymentResult,
+    ProviderQuotaExceededError,
     RoutingContext,
 )
 from app.domain.ports import ContextualRouterExtensionPort, RouterExtensionPort
+
+logger = logging.getLogger(__name__)
+
+__all__ = [
+    "DefaultRouterExtension",
+    "InitiatePaymentUseCase",
+    "InitiationOutcome",
+    "NoCompatibleProviderError",
+    "ProviderQuotaExceededError",
+    "UpstreamProvidersUnavailableError",
+    "invoke_finalize_selection",
+    "is_manifest_compatible",
+]
 
 
 class NoCompatibleProviderError(RuntimeError):
@@ -78,6 +94,65 @@ class InitiationOutcome:
     failover_used: bool
     failover_history: list[dict[str, Any]] = field(default_factory=list)
     reservation_token: str | None = None
+    rejected_providers: tuple[tuple[str, int, str | None], ...] = ()
+    outcome_reason: str | None = None
+
+
+# @brief Appelle finalize_selection en ne transmettant que les arguments acceptés par sa signature.
+async def invoke_finalize_selection(
+    router: Any,
+    reservation_token: str | None,
+    *,
+    succeeded: bool,
+    selected_provider: str | None,
+    rejected_providers: Sequence[tuple[str, int, str | None]] = (),
+    succeeded_amount: int | None = None,
+    tenant_id: uuid.UUID | None = None,
+    mode: str | None = None,
+    currency: str | None = None,
+    outcome_reason: str | None = None,
+) -> None:
+    """@brief Appelle `finalize_selection` avec rétro-compatibilité pour routeurs à 3 arguments.
+
+    @param router Extension de routage cible (`RouterExtensionPort` ou `ContextualRouterExtensionPort`).
+    @param reservation_token Jeton de réservation issu de `select_candidates`.
+    @param succeeded Indique si l'initiation complète a abouti.
+    @param selected_provider Slug du prestataire finalement retenu.
+    @param rejected_providers Séquence `(slug, montant, code)` des PSP rejetés pour quota.
+    @param succeeded_amount Montant du paiement confirmé en cas de succès.
+    @param tenant_id Identifiant UUID du tenant.
+    @param mode Environnement d'exécution (`test` ou `live`).
+    @param currency Code devise ISO 4217.
+    @param outcome_reason Raison normalisée de l'issue du routage.
+    """
+    finalize_fn = getattr(router, "finalize_selection", None)
+    if not callable(finalize_fn):
+        return
+
+    optional_kwargs: dict[str, Any] = {
+        "rejected_providers": list(rejected_providers),
+        "succeeded_amount": succeeded_amount,
+        "tenant_id": tenant_id,
+        "mode": mode,
+        "currency": currency,
+        "outcome_reason": outcome_reason,
+    }
+    sig = inspect.signature(finalize_fn)
+    accepts_var_kw = any(
+        param.kind == inspect.Parameter.VAR_KEYWORD
+        for param in sig.parameters.values()
+    )
+    extra_kwargs = (
+        optional_kwargs
+        if accepts_var_kw
+        else {k: v for k, v in optional_kwargs.items() if k in sig.parameters}
+    )
+    await finalize_fn(
+        reservation_token,
+        succeeded=succeeded,
+        selected_provider=selected_provider,
+        **extra_kwargs,
+    )
 
 
 class InitiatePaymentUseCase:
@@ -188,14 +263,16 @@ class InitiatePaymentUseCase:
                 pref = preferred_provider.strip().lower()
                 ranked = sorted(ranked, key=lambda c: 0 if c.provider == pref else 1)
 
-        finalize_fn = getattr(self._router, "finalize_selection", None)
         succeeded = False
         selected_provider: str | None = None
+        rejected_providers: list[tuple[str, int, str | None]] = []
+        outcome_reason: str | None = None
         try:
             for index, candidate in enumerate(ranked):
                 slug = candidate.provider
                 if not await self._circuit_breaker.allow_request(slug):
                     history.append({"provider": slug, "reason": "circuit_open"})
+                    outcome_reason = "circuit_open"
                     continue
 
                 adapter = self._registry.get(slug)
@@ -218,27 +295,71 @@ class InitiatePaymentUseCase:
                     await self._circuit_breaker.record_success(slug)
                     succeeded = True
                     selected_provider = slug
+                    if rejected_providers:
+                        outcome_reason = "provider_quota_failover"
+                    elif index > 0 or len(history) > 0:
+                        outcome_reason = "failover_succeeded"
+                    else:
+                        outcome_reason = "primary_succeeded"
                     return InitiationOutcome(
                         provider=slug,
                         result=result,
                         failover_used=index > 0 or len(history) > 0,
                         failover_history=history,
                         reservation_token=reservation_token,
+                        rejected_providers=tuple(rejected_providers),
+                        outcome_reason=outcome_reason,
                     )
+                except ProviderQuotaExceededError as exc:
+                    # Un refus de quota PSP ne doit pas ouvrir le CircuitBreaker global.
+                    raw_code = (exc.code or "").strip()
+                    normalized_code = (
+                        raw_code
+                        if raw_code.upper().startswith("PROVIDER_QUOTA_EXCEEDED")
+                        else (
+                            f"PROVIDER_QUOTA_EXCEEDED:{raw_code}"
+                            if raw_code
+                            else "PROVIDER_QUOTA_EXCEEDED"
+                        )
+                    )
+                    logger.info(
+                        "provider_quota_rejected",
+                        extra={"provider": slug, "code": normalized_code, "amount": amount},
+                    )
+                    history.append(
+                        {
+                            "provider": slug,
+                            "reason": "provider_quota_rejected",
+                            "code": normalized_code,
+                        }
+                    )
+                    rejected_providers.append((slug, amount, normalized_code))
+                    outcome_reason = "provider_quota_rejected"
                 except BulkheadFullError:
                     history.append({"provider": slug, "reason": "bulkhead_full"})
+                    outcome_reason = "bulkhead_full"
                 except Exception as exc:
                     await self._circuit_breaker.record_failure(slug)
                     history.append({"provider": slug, "reason": type(exc).__name__})
+                    outcome_reason = type(exc).__name__
 
+            if outcome_reason is None:
+                outcome_reason = "all_providers_unavailable"
             raise UpstreamProvidersUnavailableError(
                 "Tous les prestataires compatibles sont indisponibles ou en échec."
             )
         finally:
             # Libération systématique de la réservation si aucun PSP n'a abouti ou en mode direct.
-            if callable(finalize_fn) and (not succeeded or auto_finalize_success):
-                await cast(ContextualRouterExtensionPort, self._router).finalize_selection(
+            if not succeeded or auto_finalize_success:
+                await invoke_finalize_selection(
+                    self._router,
                     reservation_token,
                     succeeded=succeeded,
                     selected_provider=selected_provider,
+                    rejected_providers=tuple(rejected_providers),
+                    succeeded_amount=amount if succeeded else None,
+                    tenant_id=tenant_id,
+                    mode=mode,
+                    currency=currency.upper(),
+                    outcome_reason=outcome_reason,
                 )

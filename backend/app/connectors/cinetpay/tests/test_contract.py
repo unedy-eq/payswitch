@@ -19,6 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.application.plugin_loader import ProviderRegistry, parse_manifest_file
+from app.domain import entities
 from app.domain.circuit_breaker import CircuitBreaker, ProviderBulkhead
 from app.domain.ports import BasePaymentProvider
 from app.infrastructure.config import Settings
@@ -423,3 +424,60 @@ async def test_cinetpay_webhooks_route_forces_server_verification_via_payment_ch
     finally:
         await shared_http.aclose()
         await engine.dispose()
+
+
+async def test_cinetpay_quota_codes_642_807_808_809_vs_641_600_exclusions() -> None:
+    """@brief Vérifie `ProviderQuotaExceededError` sur codes 642/807/808/809 vs exclusions 641/600."""
+    quota_exc_cls = getattr(entities, "ProviderQuotaExceededError", None)
+    assert isinstance(quota_exc_cls, type) and issubclass(quota_exc_cls, Exception), (
+        "ProviderQuotaExceededError doit être défini dans app.domain.entities."
+    )
+    creds = _sample_credentials()
+
+    with respx.mock(assert_all_called=True) as mock_router:
+        mock_router.post(f"{CINETPAY_BASE_URL}/payment").mock(
+            side_effect=[
+                httpx.Response(200, json={"code": "642", "message": "ERROR_AMOUNT_TOO_HIGH"}),
+                httpx.Response(200, json={"code": "807", "message": "Plafond journalier dépassé"}),
+                httpx.Response(200, json={"code": "808", "message": "Plafond mensuel dépassé"}),
+                httpx.Response(200, json={"code": "809", "message": "Solde maximum dépassé"}),
+                httpx.Response(200, json={"code": "641", "message": "ERROR_AMOUNT_TOO_LOW"}),
+                httpx.Response(200, json={"code": "600", "message": "INVALID_APIKEY"}),
+            ]
+        )
+
+        async with httpx.AsyncClient() as http_client:
+            provider = _load_cinetpay_provider(http_client)
+            for idx, expected_code in enumerate(("642", "807", "808", "809")):
+                with pytest.raises(quota_exc_cls) as exc_info:
+                    await provider.create_payment(
+                        creds,
+                        "test",
+                        amount=50000,
+                        currency="XOF",
+                        country="CI",
+                        description="Test quota CinetPay",
+                        return_url="https://merchant.example.com/return",
+                        cancel_url=None,
+                        customer={"email": "client@example.com"},
+                        idempotency_key=f"idem_cp_contract_q_{idx}",
+                        webhook_url="https://api.example.com/v1/webhooks/cinetpay",
+                    )
+                assert getattr(exc_info.value, "code", None) == expected_code
+
+            for idx in range(2):
+                with pytest.raises(RuntimeError) as err_info:
+                    await provider.create_payment(
+                        creds,
+                        "test",
+                        amount=50000,
+                        currency="XOF",
+                        country="CI",
+                        description="Test exclusion CinetPay",
+                        return_url="https://merchant.example.com/return",
+                        cancel_url=None,
+                        customer={"email": "client@example.com"},
+                        idempotency_key=f"idem_cp_contract_excl_{idx}",
+                        webhook_url="https://api.example.com/v1/webhooks/cinetpay",
+                    )
+                assert not isinstance(err_info.value, quota_exc_cls)

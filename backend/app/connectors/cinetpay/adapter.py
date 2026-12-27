@@ -16,6 +16,7 @@ from app.connectors._shared import (
     DEFAULT_TIMEOUT_SECONDS,
     decode_json_object,
     normalize_connector_mode,
+    raise_for_psp_error,
     send_http_request,
     validate_checkout_url,
     validate_injected_http_client,
@@ -248,11 +249,21 @@ class CinetPayPaymentProvider(BasePaymentProvider):
             json_body=payload,
         )
         if response.status_code >= 400:
-            raise RuntimeError(f"Échec création paiement CinetPay (HTTP {response.status_code}).")
+            raise_for_psp_error(
+                response,
+                provider="cinetpay",
+                default_message=f"Échec création paiement CinetPay (HTTP {response.status_code}).",
+            )
 
         data = decode_json_object(response)
         if data is None or str(data.get("code", "")).strip() != "201":
-            raise RuntimeError("Création paiement CinetPay refusée par le prestataire.")
+            raise_for_psp_error(
+                response,
+                provider="cinetpay",
+                default_message="Création paiement CinetPay refusée par le prestataire.",
+                payload=data,
+            )
+        assert data is not None
 
         inner_data = data.get("data")
         if not isinstance(inner_data, dict):

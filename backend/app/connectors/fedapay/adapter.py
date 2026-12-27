@@ -19,6 +19,7 @@ from app.connectors._shared import (
     decode_json_object,
     normalize_connector_mode,
     parse_optional_int,
+    raise_for_psp_error,
     send_http_request,
     validate_checkout_url,
     validate_injected_http_client,
@@ -238,7 +239,11 @@ class FedaPayPaymentProvider(BasePaymentProvider):
             json_body=tx_payload,
         )
         if tx_resp.status_code >= 400:
-            raise RuntimeError(f"Échec création transaction FedaPay (HTTP {tx_resp.status_code}).")
+            raise_for_psp_error(
+                tx_resp,
+                provider="fedapay",
+                default_message=f"Échec création transaction FedaPay (HTTP {tx_resp.status_code}).",
+            )
 
         tx_data = decode_json_object(tx_resp)
         if tx_data is None:
@@ -260,7 +265,11 @@ class FedaPayPaymentProvider(BasePaymentProvider):
             json_body={},
         )
         if token_resp.status_code >= 400:
-            raise RuntimeError(f"Échec génération token FedaPay (HTTP {token_resp.status_code}).")
+            raise_for_psp_error(
+                token_resp,
+                provider="fedapay",
+                default_message=f"Échec génération token FedaPay (HTTP {token_resp.status_code}).",
+            )
 
         token_data = decode_json_object(token_resp)
         if token_data is None:

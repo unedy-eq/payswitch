@@ -119,12 +119,24 @@ class ContextualRouterExtensionPort(RouterExtensionPort, Protocol):
         *,
         succeeded: bool,
         selected_provider: str | None,
+        rejected_providers: Sequence[tuple[str, int, str | None]] = (),
+        succeeded_amount: int | None = None,
+        tenant_id: uuid.UUID | None = None,
+        mode: str | None = None,
+        currency: str | None = None,
+        outcome_reason: str | None = None,
     ) -> None:
         """@brief Confirme ou libère une réservation émise par `select_candidates`.
 
         @param reservation_token Jeton de réservation retourné par `select_candidates`.
         @param succeeded Indique si l'initiation de paiement a abouti.
         @param selected_provider Slug du prestataire retenu en cas de succès.
+        @param rejected_providers Liste des prestataires rejetés pour quota `(slug, montant, code)`.
+        @param succeeded_amount Montant du paiement confirmé en cas de succès.
+        @param tenant_id Identifiant UUID du tenant propriétaire.
+        @param mode Environnement d'exécution (`test` ou `live`).
+        @param currency Code devise ISO 4217.
+        @param outcome_reason Raison structurée de l'issue du routage.
         """
         ...
 

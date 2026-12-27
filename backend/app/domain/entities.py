@@ -19,6 +19,28 @@ class CircuitStatus(StrEnum):
     HALF_OPEN = "HALF_OPEN"
 
 
+class ProviderQuotaExceededError(RuntimeError):
+    """@brief Exception levée lorsqu'un PSP rejette un paiement pour quota ou plafond dépassé."""
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        provider: str = "",
+        code: str = "",
+    ) -> None:
+        """@brief Initialise l'erreur de quota PSP sans aucune donnée sensible ni secret.
+
+        @param message Description normalisée du rejet retourné par le PSP.
+        @param provider Slug du prestataire ayant rejeté le paiement.
+        @param code Code d'erreur métier ou HTTP associé au rejet.
+        """
+        super().__init__(message)
+        self.message = message
+        self.provider = provider
+        self.code = code
+
+
 @dataclass(frozen=True)
 class CredentialFieldSchema:
     """@brief Description d'un champ de clé BYOK déclaré dans `manifest.yaml`."""

@@ -64,35 +64,50 @@ Logique de resolution dans `_process_inbound_for_tenant()` :
 1. Chercher par `(tenant_id, provider, provider_reference == event.provider_reference)`.
 2. Si absent et `event.merchant_reference` non vide : chercher par `(tenant_id, provider, provider_reference == event.merchant_reference)` ; si trouve, mettre a jour `payment.provider_reference` sous verrou `FOR UPDATE` avec le `transactionId` reel du PSP.
 
-### 3.3 Extension Retro-Compatible de `RouterExtensionPort`
+### 3.3 Extension Retro-Compatible de `RouterExtensionPort` & Exception `ProviderQuotaExceededError`
 
-L'interface `RouterExtensionPort` actuelle reste inchangee pour ne casser aucune implementation existante. Deux types purs domaine et un protocole etendu optionnel sont ajoutes :
+#### A. Exception domaine `ProviderQuotaExceededError` (`backend/app/domain/entities.py` ou `initiate_payment.py`)
+
+Pour distinguer proprement un refus de **limite financiere / quota PSP** d'une panne reseau (`CircuitBreaker`) ou d'une erreur client (`ValueError`), **aucune limite numerique n'est codee en dur dans les connecteurs**. Une exception dediee est ajoutee :
 
 ```python
-@dataclass(frozen=True)
-class RoutingContext:
-    """@brief Contexte metier pur transmis a une extension de routage externe."""
+class ProviderQuotaExceededError(RuntimeError):
+    """@brief Levee lorsqu'un PSP refuse un paiement pour limite, plafond ou quota depasse."""
 
-    tenant_id: uuid.UUID | None = None
-    mode: str = "test"
-    amount: int = 0
-    currency: str = ""
-    country: str = ""
-    payment_method: str | None = None
-    preferred_provider: str | None = None
+    def __init__(
+        self,
+        *,
+        provider: str,
+        code: str,
+        message: str,
+    ) -> None:
+        super().__init__(message)
+        self.provider = provider
+        self.code = code
+        self.message = message
+```
 
+- **Regle de detection partagee (`backend/app/connectors/_shared.py`) :** helper `is_quota_rejection(*, http_status: int | None, code: str | None, message: str | None) -> bool` :
+  - **Exclusions strictes (anti-faux positifs) :** jamais HTTP `401`, jamais `5xx`, jamais timeout/erreur reseau, jamais HTTP `429` nu sans mot-cle financier (evite de confondre un rate-limit API avec un plafond monetaire).
+  - **Codes metier explicites autorises (ex. CinetPay Checkout v2) :** `"642"` (`ERROR_AMOUNT_TOO_HIGH`), `"807"` (`DAILY_MAX_NUMBER_TRANSACTION_REACHED`), `"808"` (`DAILY_MAX_AMOUNT_TRANSACTION_REACHED`), `"809"` (`MONTHLY_MAX_AMOUNT_TRANSACTION_REACHED`). *(Le code `"641"` `ERROR_AMOUNT_TOO_LOW` reste une erreur client non-quota.)*
+  - **Motifs textuels normalises (ASCII minuscules, sur HTTP `400`/`403`/`422`/`429` ou code metier non-`201`) :** `plafond`, `limite`, `limit exceeded`, `quota`, `threshold`, `seuil`, `maximum amount`, `max_amount`, `amount_exceed`, `daily_limit`, `weekly_limit`, `monthly_limit`, `transaction_limit`, `tier_limit`, `palier`, `kyc_limit`, `depasse`.
+  - **Application dans les 3 connecteurs (`create_payment()` uniquement) :**
+    - `fedapay/adapter.py` : inspecte le corps JSON d'erreur HTTP (`400`/`403`/`422`/`429`) sur `POST /v1/transactions` et leve `ProviderQuotaExceededError(provider="fedapay", code=..., message=...)` si detecte.
+    - `cinetpay/adapter.py` : conserve `code` et `message`/`description` de `POST /v2/payment` (au lieu de les jeter) ; mappe `642`/`807`/`808`/`809` ou mots-cles sur HTTP `200`/`400`/`422` vers `ProviderQuotaExceededError(provider="cinetpay", code=code, message=...)`.
+    - `kkiapay/adapter.py` : conserve le point d'extension commun `_shared.is_quota_rejection` (pret si un appel serveur futur rejette pour quota) ; **en v1, `create_payment()` n'effectuant pas d'appel HTTP de creation cote serveur, il reste non bloquant et documente comme tel**.
+- **Confirmation non destructive de `test_connection()` :**
+  - `fedapay` : `GET /v1/currencies` (lecture seule).
+  - `cinetpay` : `POST /v2/payment/check` sur `PS-HEALTHCHECK-PROBE` (lecture seule).
+  - `kkiapay` : `POST /api/v1/transactions/status` sur `ps-healthcheck-probe` (lecture seule).
+  - **Garantie :** aucune des 3 methodes `test_connection()` ne cree jamais de transaction factice (zero pollution comptable).
 
-@dataclass(frozen=True)
-class RoutingDecision:
-    """@brief Resultat d'ordonnancement produit par une extension de routage externe."""
+#### B. Protocole `ContextualRouterExtensionPort` et propagation des rejets quota
 
-    ranked: list[PaymentCandidate]
-    preflight_history: list[dict[str, Any]] = field(default_factory=list)
-    reservation_token: str | None = None
+L'interface `RouterExtensionPort` actuelle reste inchangee pour ne casser aucune implementation existante. Les types domaine `RoutingContext` et `RoutingDecision` existent deja ; `finalize_selection` est etendu de facon **100 % retro-compatible** par parametres keyword-only optionnels :
 
-
+```python
 class ContextualRouterExtensionPort(RouterExtensionPort, Protocol):
-    """@brief Extension optionnelle supportant le contexte transactionnel et les reservations."""
+    """@brief Extension optionnelle supportant le contexte transactionnel, les reservations et le feedback quota."""
 
     async def select_candidates(
         self,
@@ -107,16 +122,33 @@ class ContextualRouterExtensionPort(RouterExtensionPort, Protocol):
         *,
         succeeded: bool,
         selected_provider: str | None,
+        outcome_reason: str | None = None,
+        rejected_providers: Sequence[tuple[str, int, str]] = (),
+        tenant_id: uuid.UUID | None = None,
+        mode: str | None = None,
+        currency: str | None = None,
+        succeeded_amount: int | None = None,
     ) -> None: ...
 ```
 
-**Comportement de `InitiatePaymentUseCase.execute()` :**
-1. Nouveaux parametres keyword-only optionnels : `tenant_id: uuid.UUID | None = None` (passes par `payments.py`).
-2. Si `self._router` expose `select_candidates` (verification structurelle `callable`), appeler `select_candidates(compatible, context=RoutingContext(...))`, initialiser `history = list(decision.preflight_history)` et conserver `reservation_token`.
-3. Sinon, conserver exactement le chemin actuel `rank_candidates(...)`.
-4. **Attention a `preferred_provider` :** si `preferred_provider` est passe explicitement dans la requete, il reste prioritaire en tete de `ranked` (sauf si l'extension de routage a deja traite `context.preferred_provider`).
-5. En bloc `finally` / retour : appeler `finalize_selection(reservation_token, succeeded=..., selected_provider=...)` si disponible, afin de liberer toute reservation en cas d'echec PSP.
-6. Dans `InitiationOutcome`, `failover_used` vaut `index > 0 or len(history) > 0` afin que les bascules decidees avant l'appel reseau soient tracees dans `payments.failover_history`.
+*(Note : chaque element de `rejected_providers` suit le triplet `(provider_slug, attempted_amount, error_code)`.)*
+
+**Comportement de `InitiatePaymentUseCase.execute()` et `payments.py` :**
+1. Nouveaux parametres deja en place : `tenant_id`, `auto_finalize_success`.
+2. Ajout sur `InitiationOutcome` des champs optionnels :
+   - `rejected_providers: tuple[tuple[str, int, str], ...] = ()`
+   - `outcome_reason: str | None = None`
+3. Dans la boucle des candidats de `InitiatePaymentUseCase.execute()` :
+   - Intercepter `except ProviderQuotaExceededError as exc:` **avant** `except Exception as exc:`.
+   - **Ne pas** appeler `self._circuit_breaker.record_failure(slug)` : un plafond marchand n'est pas une panne API globale du PSP (le `CircuitBreaker` reste dedie aux erreurs reseau/`5xx`).
+   - Ajouter `{"provider": slug, "reason": "provider_quota_rejected", "code": exc.code}` dans `history`.
+   - Ajouter `(slug, amount, exc.code)` dans `rejected_providers`.
+   - **Basculer immediatement** vers le candidat suivant (`kkiapay`, etc.) dans la meme requete HTTP.
+4. **Compatibilite appelants existants :** helper interne `_invoke_finalize_selection(...)` inspectant la signature (ou `**kwargs` acceptes) afin que les implementations historiques `finalize_selection(token, *, succeeded, selected_provider)` continuent de fonctionner sans `TypeError`.
+5. **Double garantie d'emission (`auto_finalize_success=False` dans `payments.py`) :**
+   - Si tous les PSP echouent (ou `auto_finalize_success=True`), le bloc `finally` de `initiate_payment.py` transmet `outcome_reason`, `rejected_providers`, `tenant_id`, `mode`, `currency`, `succeeded_amount`.
+   - Dans `payments.py` (`auto_finalize_success=False`), l'appel `finalize_selection(...)` **apres `await db.commit()`** (et sur `IntegrityError` rollback) transmet `outcome.rejected_providers`, `tenant_id=ctx.tenant_id`, `mode=ctx.mode`, `currency=currency_code`, `succeeded_amount=payload.amount`.
+6. Dans `InitiationOutcome`, `failover_used` vaut `index > 0 or len(history) > 0` afin que les bascules pre-vol et reactives soient tracees dans `payments.failover_history`.
 
 ---
 
@@ -383,3 +415,32 @@ Reutilise le meme schema HMAC-SHA256 base64url + `hmac.compare_digest` que `sess
 2. **Lot A2 (Connecteurs Vague 1) :** `connectors/fedapay/`, `connectors/cinetpay/`, `connectors/kkiapay/` (`manifest.yaml`, `adapter.py`, `README.md`), mise a jour `contract_suite.py` (`expect_raw_body_hmac=True` par defaut).
 3. **Lot A3 (Checkout KKiaPay) :** `security/checkout_token.py`, `http/v1/checkout.py`, injection `checkout_url_builder` dans `container.py` et enregistrement router dans `main.py`.
 4. **Lot A4 (Alignement documentaire) :** mise a jour `04-catalogue-psp-afrique.md` (ligne FedaPay `Refund API: Non`, precision `x-token` CinetPay).
+
+---
+
+## 7. Evolution PR #14 : Detection & Bascule Reactive sur Quotas PSP (Zero Limite en Dur)
+
+### 7.1 Decoupage Atomique : Stage 2 (BDD/TDD RED)
+1. **`backend/tests/bdd/psp_reactive_quota_failover.feature` :** scenarios Given/When/Then couvrant :
+   - refus FedaPay HTTP 422/400 "plafond hebdomadaire depasse" -> `ProviderQuotaExceededError` -> bascule transparente KKiaPay sans incrementer le `CircuitBreaker` ;
+   - refus CinetPay code `642`/`807`/`808`/`809` -> `ProviderQuotaExceededError` -> bascule ;
+   - exclusions anti-faux positifs : HTTP `401`, `500`, `429` nu sans mot-cle financier, CinetPay `641` (`ERROR_AMOUNT_TOO_LOW`) ne levent **pas** `ProviderQuotaExceededError` ;
+   - propagation `rejected_providers` et `outcome_reason` dans `InitiationOutcome` et `finalize_selection` (mode `auto_finalize_success=True` et mode `payments.py` `auto_finalize_success=False`) ;
+   - retro-compatibilite d'une extension de routage qui n'accepte que `(reservation_token, succeeded, selected_provider)` ;
+   - non-destructivite de `test_connection()` sur les 3 connecteurs (aucun `POST /v1/transactions` ni `POST /v2/payment`).
+2. **`backend/tests/test_provider_quota_reactive_failover.py` (RED) :** tests unitaires `respx` + `InitiatePaymentUseCase` + `payments.py` (`IntegrityError` inclus).
+3. **Extension des `test_contract.py` FedaPay & CinetPay (RED) :** cas HTTP 400/422 limite et codes CinetPay `642`/`808`/`809` vs `641`/`600`.
+
+### 7.2 Decoupage Atomique : Stage 3 (Backend GREEN, Doxygen Francais Complet)
+1. **Lot A5 (`entities.py`, `ports.py`) :** ajout `ProviderQuotaExceededError` (ou export depuis `entities.py` et re-export dans `initiate_payment.py`) + parametres keyword-only optionnels sur `ContextualRouterExtensionPort.finalize_selection`.
+2. **Lot A6 (`connectors/_shared.py`, `connectors/fedapay/adapter.py`, `connectors/cinetpay/adapter.py`) :** helper pur `is_quota_rejection` (zero plafond numerique en dur) + levee de `ProviderQuotaExceededError` en conservant le code/message PSP sans fuite de secret. *(Confirmation : aucun `POST` de creation de paiement dans `test_connection()`.)*
+3. **Lot A7 (`application/initiate_payment.py`, `infrastructure/http/v1/payments.py`) :**
+   - `except ProviderQuotaExceededError` avant `except Exception` (ne declenche pas `circuit_breaker.record_failure`) ;
+   - enregistrement `{"provider": slug, "reason": "provider_quota_rejected", "code": exc.code}` dans `history` et `(slug, amount, exc.code)` dans `rejected_providers` ;
+   - propagation dans `InitiationOutcome` et helper `_invoke_finalize_selection` retro-compatible en `finally` et apres `db.commit()` / rollback `IntegrityError`.
+
+### 7.3 Points de Controle Stage 4 (Red-Team & Qualification)
+- Verifier qu'aucun chiffre plafond (`5000`, `100000`, `1000000`, etc.) n'apparait dans `connectors/*/adapter.py` ni `_shared.py` (hormis le multiple de 5 / min 100 XOF technique de CinetPay deja valide).
+- Verifier qu'une erreur `401` / `500` / `429` nu ne provoque jamais `ProviderQuotaExceededError`.
+- Verifier qu'aucune donnee sensible (cle API, secret, PII acheteur) n'est recopiee dans `exc.message` ni `failover_history`.
+- Verifier `pytest`, `ruff`, `mypy`, `vouh-surgeon --security` et absence de fuite interne.
