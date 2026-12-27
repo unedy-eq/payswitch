@@ -1,7 +1,10 @@
-"""@brief Conteneur d'injection de dépendances du cœur PaySwitch (Solo, HA et extensions Pro)."""
+"""@file container.py
+@brief Conteneur d'injection de dépendances du cœur PaySwitch (Solo, HA et extensions Pro).
+"""
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -20,6 +23,7 @@ from app.domain.ports import (
 from app.infrastructure.config import Settings, get_settings
 from app.infrastructure.resilience.http_pool import create_shared_http_client
 from app.infrastructure.resilience.stores import InMemoryCircuitStore, InMemoryTokenCache
+from app.infrastructure.security.checkout_token import create_checkout_token
 from app.infrastructure.security.crypto import AesGcmSecretCipher
 from app.infrastructure.security.rate_limit import InMemoryRateLimiter
 
@@ -62,10 +66,51 @@ def build_default_container(
     rate_limiter = InMemoryRateLimiter()
     registry = ProviderRegistry()
 
+    strict_https = cfg.app_env in {"production", "staging"}
+    base_url = cfg.app_base_url.rstrip("/")
+
+    def _build_kkiapay_checkout_url(
+        *,
+        tenant_id: uuid.UUID,
+        partner_ref: str,
+        amount: int,
+        currency: str,
+        sandbox: bool,
+        return_url: str,
+        cancel_url: str | None,
+    ) -> str:
+        """@brief Construit l'URL signée du checkout hébergé KKiaPay pour un paiement donné.
+
+        @param tenant_id Identifiant UUID du tenant propriétaire.
+        @param partner_ref Référence interne provisoire du paiement KKiaPay.
+        @param amount Montant entier en plus petite unité monétaire.
+        @param currency Code devise ISO 4217.
+        @param sandbox Indique l'utilisation de l'environnement sandbox KKiaPay.
+        @param return_url URL de retour marchande validée.
+        @param cancel_url URL d'annulation optionnelle validée.
+        @return URL complète `/v1/checkout/kkiapay/{token}`.
+        """
+        token = create_checkout_token(
+            tenant_id=tenant_id,
+            partner_ref=partner_ref,
+            amount=amount,
+            currency=currency,
+            sandbox=sandbox,
+            return_url=return_url,
+            cancel_url=cancel_url,
+            secret=cfg.admin_session_secret,
+            require_https=strict_https,
+        )
+        return f"{base_url}/v1/checkout/kkiapay/{token}"
+
     target_dir = connectors_dir or (Path(__file__).resolve().parents[2] / "connectors")
     registry.discover_from_directory(
         target_dir,
-        dependencies={"http_client": http_client, "token_cache": token_cache},
+        dependencies={
+            "http_client": http_client,
+            "token_cache": token_cache,
+            "checkout_url_builder": _build_kkiapay_checkout_url,
+        },
     )
 
     return RuntimeContainer(

@@ -1,0 +1,44 @@
+slug: cinetpay
+display_name: "CinetPay"
+region: uemoa-cemac
+countries:
+  - BJ
+  - CI
+  - SN
+  - TG
+  - BF
+  - ML
+  - GN
+  - CM
+  - CD
+currencies:
+  - XOF
+  - XAF
+  - GNF
+  - CDF
+  - USD
+methods:
+  - mobile_money
+  - card
+credentials_schema:
+  - name: apikey
+    label: "API Key"
+    secret: true
+    required: true
+    placeholder: "cp_apikey_..."
+  - name: site_id
+    label: "Site ID"
+    secret: false
+    required: true
+    placeholder: "5871234"
+  - name: secret_key
+    label: "Secret Key (HMAC x-token)"
+    secret: true
+    required: true
+    placeholder: "cp_secret_..."
+supports_sandbox: true
+supports_refund: false
+supports_balance: false
+supports_payout: false
+requires_polling_fallback: true
+requires_webhook_verification: true

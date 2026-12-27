@@ -1,10 +1,12 @@
-"""@brief Endpoints unifiés de création, consultation et remboursement de paiements (`/v1/payments`)."""
+"""@file payments.py
+@brief Endpoints unifiés de création, consultation et remboursement de paiements (`/v1/payments`).
+"""
 
 from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -19,6 +21,7 @@ from app.application.initiate_payment import (
 from app.application.plugin_loader import ProviderNotFoundError
 from app.domain.currencies import get_currency_decimals
 from app.domain.entities import PaymentCandidate
+from app.domain.ports import ContextualRouterExtensionPort
 from app.infrastructure.http.container import RuntimeContainer
 from app.infrastructure.http.deps import AuthenticatedContext, get_authenticated_context, get_container
 from app.infrastructure.persistence.database import get_db
@@ -201,6 +204,10 @@ async def create_payment(
             )
         )
 
+    # Libère la transaction `api_key.last_used_at` et le verrou SQL avant l'I/O HTTP PSP
+    # et les éventuelles écritures en session séparée d'une extension de routage.
+    await db.commit()
+
     use_case = container.build_initiate_payment_use_case()
     base_url = container.settings.app_base_url.rstrip("/")
 
@@ -222,6 +229,8 @@ async def create_payment(
             webhook_url_builder=_build_webhook_url,
             payment_method=payload.payment_method,
             preferred_provider=payload.preferred_provider,
+            tenant_id=ctx.tenant_id,
+            auto_finalize_success=False,
         )
     except NoCompatibleProviderError as exc:
         raise HTTPException(
@@ -233,6 +242,10 @@ async def create_payment(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail={"code": "UPSTREAM_PROVIDER_ERROR", "message": str(exc)},
         ) from exc
+
+    stored_metadata = dict(payload.metadata)
+    if outcome.provider == "kkiapay" and outcome.result.provider_reference:
+        stored_metadata.setdefault("_psp_partner_ref", outcome.result.provider_reference)
 
     payment = Payment(
         tenant_id=ctx.tenant_id,
@@ -248,18 +261,31 @@ async def create_payment(
         checkout_url=outcome.result.checkout_url,
         failover_history=outcome.failover_history,
         customer_email=payload.customer.email,
-        metadata_json=payload.metadata,
+        metadata_json=stored_metadata,
     )
+    finalize_fn = getattr(container.router_extension, "finalize_selection", None)
     db.add(payment)
     try:
         await db.commit()
     except IntegrityError:
         await db.rollback()
+        if callable(finalize_fn):
+            await cast(ContextualRouterExtensionPort, container.router_extension).finalize_selection(
+                outcome.reservation_token,
+                succeeded=False,
+                selected_provider=None,
+            )
         existing = (await db.execute(existing_stmt)).scalar_one_or_none()
         if existing is None:
             raise
         return _ensure_idempotent_match(
             existing, mode=ctx.mode, amount=payload.amount, currency=currency_code, country=country_code
+        )
+    if callable(finalize_fn):
+        await cast(ContextualRouterExtensionPort, container.router_extension).finalize_selection(
+            outcome.reservation_token,
+            succeeded=True,
+            selected_provider=outcome.provider,
         )
     await db.refresh(payment)
     return _to_response(payment)

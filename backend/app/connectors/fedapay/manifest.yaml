@@ -1,0 +1,34 @@
+slug: fedapay
+display_name: "FedaPay"
+region: uemoa
+countries:
+  - BJ
+  - TG
+  - CI
+  - SN
+  - BF
+  - ML
+  - NE
+  - GW
+currencies:
+  - XOF
+methods:
+  - mobile_money
+  - card
+credentials_schema:
+  - name: secret_key
+    label: "Secret Key"
+    secret: true
+    required: true
+    placeholder: "sk_sandbox_..."
+  - name: webhook_secret
+    label: "Webhook Signing Secret"
+    secret: true
+    required: true
+    placeholder: "whsec_..."
+supports_sandbox: true
+supports_refund: false
+supports_balance: true
+supports_payout: false
+requires_polling_fallback: false
+requires_webhook_verification: false

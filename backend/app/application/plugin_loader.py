@@ -1,4 +1,6 @@
-"""@brief Auto-découverte des connecteurs PSP (`Plugin-per-Folder` + `entry_points`)."""
+"""@file plugin_loader.py
+@brief Auto-découverte des connecteurs PSP (`Plugin-per-Folder` + `entry_points`).
+"""
 
 from __future__ import annotations
 
@@ -64,6 +66,7 @@ def parse_manifest_file(manifest_path: Path) -> ProviderManifest:
         supports_balance=bool(raw_data.get("supports_balance", False)),
         supports_payout=bool(raw_data.get("supports_payout", False)),
         requires_polling_fallback=bool(raw_data.get("requires_polling_fallback", False)),
+        requires_webhook_verification=bool(raw_data.get("requires_webhook_verification", False)),
     )
 
 

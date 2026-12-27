@@ -19,7 +19,7 @@
 | 1 | **Flutterwave** | Panafricain (30+ pays) | `NGN, GHS, KES, UGX, TZS, ZAR, XOF, XAF, EGP, USD, EUR` | ✅ Oui | ✅ `GET /v3/balances` | ✅ Oui | Header `verif-hash` | **V1 (1/16)** |
 | 2 | **Paystack** | NG, GH, KE, ZA, CI | `NGN, GHS, KES, ZAR, XOF, USD` | ✅ Oui | ✅ `GET /balance` | ✅ Oui | `x-paystack-signature` (HMAC-SHA512) | **V1 (2/16)** |
 | 3 | **PawaPay** | Panafricain Mobile Money (17+ pays) | `XOF, XAF, KES, UGX, TZS, RWF, ZMW, GHS, CDF...` | ✅ Oui | ✅ `GET /v1/balances` | ✅ Oui | RFC-9421 (`Signature` + `Content-Digest`) | **V1 (3/16)** |
-| 4 | **FedaPay** | UEMOA (BJ, TG, CI, SN, BF, ML, NE, GW) | `XOF` | ✅ Oui | ✅ `GET /v1/balances` | ✅ Oui | `X-FEDAPAY-SIGNATURE` (HMAC-SHA256) | **V1 (4/16)** |
+| 4 | **FedaPay** | UEMOA (BJ, TG, CI, SN, BF, ML, NE, GW) | `XOF` | ✅ Oui | ✅ `GET /v1/balances` | ❌ Non (dashboard uniquement) | `X-FEDAPAY-SIGNATURE` (HMAC-SHA256, `t=...,s=...`) | **V1 (4/16)** |
 | 5 | **Wave Business** | SN, CI, ML, BF, UG, GM | `XOF, UGX, GMD` | ❌ Prod only | ✅ `GET /v1/balance` | ✅ Oui | `Wave-Signature` (`t=...,v1=...` HMAC-SHA256) | **V1 (5/16)** |
 | 6 | **PayDunya** | UEMOA (SN, CI, BJ, TG, BF, ML) | `XOF` | ✅ Oui | ✅ API Solde compte | ⚠️ Partiel | `data[hash]` = `SHA-512(master_key)` | **V1 (6/16)** |
 | 7 | **Monnify** | Nigeria (NG) | `NGN` | ✅ Oui | ✅ `GET /api/v2/disbursements/wallet-balance` | ✅ Oui | `monnify-signature` (HMAC-SHA512, live only) | **V1 (7/16)** |
@@ -32,7 +32,7 @@
 | 14 | **Konnect** | Tunisie (TN — Flouci / e-DINAR / Cartes) | `TND, EUR, USD` | ✅ Oui | ✅ Wallet API | ⚠️ Partiel | Webhook + vérif `GET /payments/:id` | **V1 (14/16)** |
 | 15 | **MTN MoMo Open API** | Opérateur Direct (15+ pays Afrique) | `XOF, XAF, UGX, GHS, ZMW, RWF, NGN...` | ✅ Oui | ✅ `GET /collection/v1_0/account/balance` | ❌ Non | Callback unique (zéro retry → **polling obligatoire**) | **V1 (15/16)** |
 | 16 | **Stripe** | International / Diaspora | `EUR, USD, GBP, CAD, CHF, XOF...` | ✅ Oui | ✅ `GET /v1/balance` | ✅ Oui | `Stripe-Signature` (HMAC-SHA256 + `t=`) | **V1 (16/16)** |
-| 17 | **CinetPay** | UEMOA + CEMAC + RDC + GN | `XOF, XAF, CDF, GNF, USD` | ✅ Oui | ⚠️ Payout API uniquement | ⚠️ Dashboard | `x-token` + vérif `/v2/payment/check` | **V2** |
+| 17 | **CinetPay** | UEMOA + CEMAC + RDC + GN | `XOF, XAF, CDF, GNF, USD` | ✅ Oui | ⚠️ Payout API uniquement | ❌ Non (dashboard uniquement) | `x-token` (HMAC-SHA256 16 champs) + vérif `/v2/payment/check` | **V2** |
 | 18 | **KKiaPay** | UEMOA (BJ, TG, CI, SN) | `XOF` | ✅ Oui | ❌ Dashboard uniquement | ✅ Oui | `x-kkiapay-secret` + vérif API | **V2** |
 | 19 | **Paymob** | Afrique du Nord / MENA (EG, UAE, SA...) | `EGP, USD, EUR` | ✅ Oui | ❌ Dashboard uniquement | ✅ Oui | Query `?hmac=` (HMAC-SHA512 champs ordonnés) | **V2** |
 | 20 | **YouCan Pay** | Maroc (MA — CMI / Cartes / CashPlus) | `MAD, EUR, USD` | ✅ Oui | ❌ Dashboard uniquement | ✅ Oui | `X-YOUCANPAY-SIGNATURE` (HMAC-SHA256) | **V2** |
@@ -100,16 +100,18 @@
 - **Auth :** `Authorization: Bearer <SECRET_KEY>`
 - **Create Payment :** `POST /v1/transactions` puis `POST /v1/transactions/{id}/token` → `url`
 - **Get Status :** `GET /v1/transactions/{id}`
+- **Refund :** ❌ Non exposé sur l'API REST publique v1 (gestion depuis le dashboard marchand uniquement).
 - **Get Balance :** ✅ `GET /v1/balances`
-- **Webhook :** Header `X-FEDAPAY-SIGNATURE` (`t=...,s=...`, HMAC-SHA256 sur `raw_body`, tolérance timestamp).
+- **Webhook :** Header `X-FEDAPAY-SIGNATURE` (`t=...,s=...`, HMAC-SHA256 sur `f"{t}." + raw_body`, tolérance anti-replay 300s).
 
 #### 6. CinetPay (v2)
 - **Base URL :** `https://api-checkout.cinetpay.com/v2`
 - **Auth :** `apikey` + `site_id` dans le JSON body
-- **Create Payment :** `POST /v2/payment` → `data.payment_url`
+- **Create Payment :** `POST /v2/payment` → `data.payment_url` (montants `XOF`/`XAF` >= 100 et multiples de 5)
 - **Get Status :** `POST /v2/payment/check` (`code == "00"` & `status == "ACCEPTED"`)
+- **Refund :** ❌ Non exposé sur l'API Checkout v2 (gestion depuis le dashboard marchand uniquement).
 - **Get Balance :** ⚠️ Uniquement via l'API Transfert/Payout (auth séparée), pas sur l'API Checkout standard.
-- **Webhook :** Header `x-token` + **règle stricte :** toujours appeler `/v2/payment/check` côté serveur à réception du webhook.
+- **Webhook :** Header `x-token` (HMAC-SHA256 sur la concaténation des 16 champs canoniques `cpm_*` et vérification `cpm_site_id`) + **règle stricte :** toujours appeler `/v2/payment/check` côté serveur à réception du webhook (`requires_webhook_verification: true`).
 
 #### 7. KKiaPay
 - **Base URL :** Sandbox `https://api-sandbox.kkiapay.me` · Live `https://api.kkiapay.me`
