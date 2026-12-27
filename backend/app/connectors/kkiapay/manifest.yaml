@@ -1,0 +1,40 @@
+slug: kkiapay
+display_name: "KKiaPay"
+region: uemoa
+countries:
+  - BJ
+  - TG
+  - CI
+  - SN
+currencies:
+  - XOF
+methods:
+  - mobile_money
+  - card
+credentials_schema:
+  - name: public_key
+    label: "Public Key"
+    secret: false
+    required: true
+    placeholder: "pk_..."
+  - name: private_key
+    label: "Private Key"
+    secret: true
+    required: true
+    placeholder: "tpk_..."
+  - name: secret_key
+    label: "Secret Key"
+    secret: true
+    required: true
+    placeholder: "tsk_..."
+  - name: webhook_secret
+    label: "Webhook Secret (x-kkiapay-secret)"
+    secret: true
+    required: true
+    placeholder: "whsec_..."
+supports_sandbox: true
+supports_refund: true
+supports_balance: false
+supports_payout: false
+requires_polling_fallback: false
+requires_webhook_verification: true

@@ -1,4 +1,6 @@
-"""@brief Ports abstraits hexagonaux et points d'extension vers `payswitch-cloud`."""
+"""@file ports.py
+@brief Ports abstraits hexagonaux et points d'extension vers `payswitch-cloud`.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +16,9 @@ from app.domain.entities import (
     PaymentCandidate,
     ProviderManifest,
     ProviderPaymentResult,
+    ProviderTransactionDetails,
+    RoutingContext,
+    RoutingDecision,
 )
 
 
@@ -86,6 +91,61 @@ class RouterExtensionPort(Protocol):
         payment_method: str | None,
     ) -> list[PaymentCandidate]:
         """@brief Trie les prestataires compatibles par ordre de préférence d'exécution."""
+        ...
+
+
+class ContextualRouterExtensionPort(RouterExtensionPort, Protocol):
+    """@brief Extension optionnelle supportant le contexte transactionnel et les réservations."""
+
+    # @brief Ordonnance les candidats avec contexte transactionnel et vérifications pré-vol.
+    async def select_candidates(
+        self,
+        candidates: Sequence[PaymentCandidate],
+        *,
+        context: RoutingContext,
+    ) -> RoutingDecision:
+        """@brief Ordonnance les candidats avec contexte transactionnel et vérifications pré-vol.
+
+        @param candidates Candidats compatibles avec le couple pays/devise/méthode.
+        @param context Contexte transactionnel immuable de la requête courante.
+        @return Décision ordonnée incluant l'historique pré-vol et un jeton de réservation optionnel.
+        """
+        ...
+
+    # @brief Confirme ou libère une réservation émise par select_candidates.
+    async def finalize_selection(
+        self,
+        reservation_token: str | None,
+        *,
+        succeeded: bool,
+        selected_provider: str | None,
+    ) -> None:
+        """@brief Confirme ou libère une réservation émise par `select_candidates`.
+
+        @param reservation_token Jeton de réservation retourné par `select_candidates`.
+        @param succeeded Indique si l'initiation de paiement a abouti.
+        @param selected_provider Slug du prestataire retenu en cas de succès.
+        """
+        ...
+
+
+class TransactionDetailsVerifierPort(Protocol):
+    """@brief Extension optionnelle retournant statut, montant et devise vérifiés côté PSP."""
+
+    # @brief Vérifie le statut, le montant, la devise et la référence partenaire auprès du PSP.
+    async def verify_transaction_details(
+        self,
+        credentials: dict[str, str],
+        mode: str,
+        provider_reference: str,
+    ) -> ProviderTransactionDetails:
+        """@brief Interroge l'API du PSP pour obtenir les détails complets de la transaction.
+
+        @param credentials Identifiants serveur déchiffrés du tenant.
+        @param mode Mode d'exécution (`test`, `sandbox` ou `live`).
+        @param provider_reference Référence transactionnelle côté prestataire.
+        @return Détails normalisés `ProviderTransactionDetails`.
+        """
         ...
 
 

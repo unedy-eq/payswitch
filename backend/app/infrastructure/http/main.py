@@ -1,4 +1,6 @@
-"""@brief Usine FastAPI PaySwitch : cycle de vie Zéro-Pause, Outbox Solo et extensions Pro."""
+"""@file main.py
+@brief Usine FastAPI PaySwitch : cycle de vie Zéro-Pause, Outbox Solo et extensions Pro.
+"""
 
 from __future__ import annotations
 
@@ -17,7 +19,17 @@ from app.application.plugin_loader import load_external_app_extensions
 from app.application.poll_pending_payments import PendingPaymentPoller
 from app.infrastructure.config import Settings, get_settings
 from app.infrastructure.http.container import RuntimeContainer, build_default_container
-from app.infrastructure.http.v1 import admin, admin_auth, api_keys, catalog, health, payments, providers, webhooks
+from app.infrastructure.http.v1 import (
+    admin,
+    admin_auth,
+    api_keys,
+    catalog,
+    checkout,
+    health,
+    payments,
+    providers,
+    webhooks,
+)
 from app.infrastructure.persistence.database import get_session_factory
 from app.infrastructure.persistence.models import Tenant
 from app.infrastructure.persistence.outbox_repository import SqlAlchemyOutboxRepository
@@ -131,6 +143,7 @@ def create_app(
         lifespan=_lifespan,
     )
     app.state.container = runtime
+    app.state.session_factory = get_session_factory()
     logging.getLogger().addFilter(SensitiveDataFilter())
 
     app.add_middleware(
@@ -152,7 +165,10 @@ def create_app(
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+        )
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=()"
         response.headers["Cache-Control"] = "no-store"
         if cfg.app_env == "production":
@@ -165,6 +181,7 @@ def create_app(
     app.include_router(api_keys.router)
     app.include_router(payments.router)
     app.include_router(webhooks.router)
+    app.include_router(checkout.router)
     app.include_router(admin.router)
     app.include_router(admin_auth.router)
 

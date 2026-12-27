@@ -12,6 +12,7 @@ Connectez vos propres clés API de paiement (**16 connecteurs V1** : `Flutterwav
 - **Contrats d'API Officiels, Webhooks & Adapters PSP :** [`docs/architecture/02-contrats-api-et-adapters.md`](docs/architecture/02-contrats-api-et-adapters.md)
 - **Sécurité, Cryptographie & Conformité :** [`docs/architecture/03-securite-conformite-et-juridique.md`](docs/architecture/03-securite-conformite-et-juridique.md)
 - **Catalogue Technique des 30 PSP Africains & Diaspora (16 V1 + 14 V2) :** [`docs/architecture/04-catalogue-psp-afrique.md`](docs/architecture/04-catalogue-psp-afrique.md)
+- **Intégration PSP Vague 1 (`fedapay`, `kkiapay`, `cinetpay`), Checkout & Extension de Routage :** [`docs/architecture/05-integration-psp-vague1-et-checkout.md`](docs/architecture/05-integration-psp-vague1-et-checkout.md)
 - **Contribuer & Sécurité :** [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
 
 ---

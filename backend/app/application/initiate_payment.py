@@ -1,15 +1,23 @@
-"""@brief Cas d'usage d'initiation de paiement : routage multi-critères, Circuit Breaker et Bulkhead."""
+"""@file initiate_payment.py
+@brief Cas d'usage d'initiation de paiement : routage multi-critères, Circuit Breaker et Bulkhead.
+"""
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from app.application.plugin_loader import ProviderNotFoundError, ProviderRegistry
 from app.domain.circuit_breaker import BulkheadFullError, CircuitBreaker, ProviderBulkhead
-from app.domain.entities import PaymentCandidate, ProviderManifest, ProviderPaymentResult
-from app.domain.ports import RouterExtensionPort
+from app.domain.entities import (
+    PaymentCandidate,
+    ProviderManifest,
+    ProviderPaymentResult,
+    RoutingContext,
+)
+from app.domain.ports import ContextualRouterExtensionPort, RouterExtensionPort
 
 
 class NoCompatibleProviderError(RuntimeError):
@@ -69,6 +77,7 @@ class InitiationOutcome:
     result: ProviderPaymentResult
     failover_used: bool
     failover_history: list[dict[str, Any]] = field(default_factory=list)
+    reservation_token: str | None = None
 
 
 class InitiatePaymentUseCase:
@@ -104,9 +113,27 @@ class InitiatePaymentUseCase:
         webhook_url_builder: Any,
         payment_method: str | None = None,
         preferred_provider: str | None = None,
+        tenant_id: uuid.UUID | None = None,
+        auto_finalize_success: bool = True,
     ) -> InitiationOutcome:
         """@brief Sélectionne le meilleur PSP sain et bascule en < 10 ms si un circuit est ouvert.
 
+        @param candidates Candidats PSP configurés et actifs pour le tenant.
+        @param mode Environnement d'exécution (`test` ou `live`).
+        @param amount Montant entier en plus petite unité monétaire.
+        @param currency Code devise ISO 4217.
+        @param country Code pays ISO 3166-1 alpha-2.
+        @param description Libellé de la transaction.
+        @param return_url URL de redirection en cas de succès.
+        @param cancel_url URL de redirection en cas d'annulation.
+        @param customer Coordonnées minimales du client.
+        @param idempotency_key Clé d'idempotence unique.
+        @param webhook_url_builder Fonction générant l'URL de webhook entrante par slug PSP.
+        @param payment_method Moyen de paiement demandé optionnel.
+        @param preferred_provider Prestataire prioritaire explicitement demandé optionnel.
+        @param tenant_id Identifiant UUID du tenant pour le routage contextuel.
+        @param auto_finalize_success Finalise la réservation dès le succès si `True`.
+        @return Résultat `InitiationOutcome` normalisé avec trace de bascule éventuelle.
         @throws NoCompatibleProviderError Si aucun PSP actif ne couvre le couple demandé.
         @throws UpstreamProvidersUnavailableError Si tous les PSP éligibles échouent.
         """
@@ -130,53 +157,88 @@ class InitiatePaymentUseCase:
                 f"Aucun prestataire actif ne couvre {country.upper()}/{currency.upper()}."
             )
 
-        ranked = await self._router.rank_candidates(
-            compatible,
-            country=country.upper(),
-            currency=currency.upper(),
-            payment_method=payment_method,
-        )
-        if preferred_provider:
-            pref = preferred_provider.strip().lower()
-            ranked = sorted(ranked, key=lambda c: 0 if c.provider == pref else 1)
-
         history: list[dict[str, Any]] = []
-        for index, candidate in enumerate(ranked):
-            slug = candidate.provider
-            if not await self._circuit_breaker.allow_request(slug):
-                history.append({"provider": slug, "reason": "circuit_open"})
-                continue
+        reservation_token: str | None = None
+        select_fn = getattr(self._router, "select_candidates", None)
+        if callable(select_fn):
+            context = RoutingContext(
+                tenant_id=tenant_id,
+                mode=mode,
+                amount=amount,
+                currency=currency.upper(),
+                country=country.upper(),
+                payment_method=payment_method,
+                preferred_provider=preferred_provider,
+            )
+            decision = await cast(ContextualRouterExtensionPort, self._router).select_candidates(
+                compatible,
+                context=context,
+            )
+            ranked = list(decision.ranked)
+            history.extend(decision.preflight_history)
+            reservation_token = decision.reservation_token
+        else:
+            ranked = await self._router.rank_candidates(
+                compatible,
+                country=country.upper(),
+                currency=currency.upper(),
+                payment_method=payment_method,
+            )
+            if preferred_provider:
+                pref = preferred_provider.strip().lower()
+                ranked = sorted(ranked, key=lambda c: 0 if c.provider == pref else 1)
 
-            adapter = self._registry.get(slug)
-            try:
-                async with self._bulkhead.acquire(slug):
-                    result = await adapter.create_payment(
-                        candidate.credentials,
-                        mode,
-                        amount=amount,
-                        currency=currency.upper(),
-                        country=country.upper(),
-                        description=description,
-                        return_url=return_url,
-                        cancel_url=cancel_url,
-                        customer=customer,
-                        idempotency_key=idempotency_key,
-                        webhook_url=webhook_url_builder(slug),
-                        payment_method=payment_method,
+        finalize_fn = getattr(self._router, "finalize_selection", None)
+        succeeded = False
+        selected_provider: str | None = None
+        try:
+            for index, candidate in enumerate(ranked):
+                slug = candidate.provider
+                if not await self._circuit_breaker.allow_request(slug):
+                    history.append({"provider": slug, "reason": "circuit_open"})
+                    continue
+
+                adapter = self._registry.get(slug)
+                try:
+                    async with self._bulkhead.acquire(slug):
+                        result = await adapter.create_payment(
+                            candidate.credentials,
+                            mode,
+                            amount=amount,
+                            currency=currency.upper(),
+                            country=country.upper(),
+                            description=description,
+                            return_url=return_url,
+                            cancel_url=cancel_url,
+                            customer=customer,
+                            idempotency_key=idempotency_key,
+                            webhook_url=webhook_url_builder(slug),
+                            payment_method=payment_method,
+                        )
+                    await self._circuit_breaker.record_success(slug)
+                    succeeded = True
+                    selected_provider = slug
+                    return InitiationOutcome(
+                        provider=slug,
+                        result=result,
+                        failover_used=index > 0 or len(history) > 0,
+                        failover_history=history,
+                        reservation_token=reservation_token,
                     )
-                await self._circuit_breaker.record_success(slug)
-                return InitiationOutcome(
-                    provider=slug,
-                    result=result,
-                    failover_used=index > 0 or len(history) > 0,
-                    failover_history=history,
-                )
-            except BulkheadFullError:
-                history.append({"provider": slug, "reason": "bulkhead_full"})
-            except Exception as exc:
-                await self._circuit_breaker.record_failure(slug)
-                history.append({"provider": slug, "reason": type(exc).__name__})
+                except BulkheadFullError:
+                    history.append({"provider": slug, "reason": "bulkhead_full"})
+                except Exception as exc:
+                    await self._circuit_breaker.record_failure(slug)
+                    history.append({"provider": slug, "reason": type(exc).__name__})
 
-        raise UpstreamProvidersUnavailableError(
-            "Tous les prestataires compatibles sont indisponibles ou en échec."
-        )
+            raise UpstreamProvidersUnavailableError(
+                "Tous les prestataires compatibles sont indisponibles ou en échec."
+            )
+        finally:
+            # Libération systématique de la réservation si aucun PSP n'a abouti ou en mode direct.
+            if callable(finalize_fn) and (not succeeded or auto_finalize_success):
+                await cast(ContextualRouterExtensionPort, self._router).finalize_selection(
+                    reservation_token,
+                    succeeded=succeeded,
+                    selected_provider=selected_provider,
+                )

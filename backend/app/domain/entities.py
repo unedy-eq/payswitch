@@ -1,4 +1,6 @@
-"""@brief Entités et objets de valeur du domaine métier PaySwitch."""
+"""@file entities.py
+@brief Entités et objets de valeur du domaine métier PaySwitch.
+"""
 
 from __future__ import annotations
 
@@ -44,6 +46,7 @@ class ProviderManifest:
     supports_balance: bool = False
     supports_payout: bool = False
     requires_polling_fallback: bool = False
+    requires_webhook_verification: bool = False
 
 
 @dataclass(frozen=True)
@@ -57,6 +60,16 @@ class ProviderPaymentResult:
 
 
 @dataclass(frozen=True)
+class ProviderTransactionDetails:
+    """@brief Détails transactionnels vérifiés côté serveur auprès du prestataire PSP."""
+
+    status: str
+    amount: int | None = None
+    currency: str | None = None
+    merchant_reference: str | None = None
+
+
+@dataclass(frozen=True)
 class NormalizedWebhookEvent:
     """@brief Événement webhook normalisé indépendant du prestataire."""
 
@@ -66,6 +79,7 @@ class NormalizedWebhookEvent:
     raw_event_id: str | None = None
     provider_fee: int | None = None
     net_amount: int | None = None
+    merchant_reference: str | None = None
 
 
 @dataclass(frozen=True)
@@ -76,6 +90,28 @@ class PaymentCandidate:
     priority: int
     supported_countries: frozenset[str]
     credentials: dict[str, str]
+
+
+@dataclass(frozen=True)
+class RoutingContext:
+    """@brief Contexte métier pur transmis à une extension de routage externe."""
+
+    tenant_id: uuid.UUID | None = None
+    mode: str = "test"
+    amount: int = 0
+    currency: str = ""
+    country: str = ""
+    payment_method: str | None = None
+    preferred_provider: str | None = None
+
+
+@dataclass(frozen=True)
+class RoutingDecision:
+    """@brief Résultat d'ordonnancement produit par une extension de routage externe."""
+
+    ranked: list[PaymentCandidate]
+    preflight_history: list[dict[str, Any]] = field(default_factory=list)
+    reservation_token: str | None = None
 
 
 @dataclass(frozen=True)
